@@ -780,3 +780,56 @@ class CommerceTests(APITestCase):
 
         interdits = self.api_client.get("/api/commerce/produits/")
         self.assertEqual(interdits.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_resume_dettes_client_cumule_les_dettes_ouvertes(self):
+        produit = self._creer_produit()
+        self._vendre(
+            produit,
+            montant_paye="0.00",
+            mode="CREDIT",
+            client=self.client_profil,
+            cle_idempotence="dette-ouverte",
+        )
+        self._vendre(
+            produit,
+            montant_paye="25000.00",
+            mode="ESPECES",
+            client=self.client_profil,
+            cle_idempotence="dette-partielle",
+        )
+        self._vendre(
+            produit,
+            montant_paye="75000.00",
+            mode="ESPECES",
+            client=self.client_profil,
+            cle_idempotence="vente-soldee",
+        )
+        produit_autre = self._creer_produit(api=self.api_autre_fournisseur)
+        self._vendre(
+            produit_autre,
+            montant_paye="0.00",
+            mode="CREDIT",
+            client=self.autre_client_profil,
+            api=self.api_autre_fournisseur,
+            cle_idempotence="dette-autre-fournisseur",
+        )
+
+        reponse = self.api_fournisseur.get(
+            f"/api/commerce/dettes/resume/?client={self.client_profil.pk}"
+        )
+
+        self.assertEqual(reponse.status_code, status.HTTP_200_OK)
+        self.assertEqual(reponse.data["client"], self.client_profil.pk)
+        self.assertEqual(
+            Decimal(reponse.data["montant_total"]), Decimal("125000.00")
+        )
+        self.assertEqual(reponse.data["nombre_dettes"], 2)
+
+    def test_resume_dettes_client_refuse_un_client_dun_autre_fournisseur(self):
+        reponse = self.api_fournisseur.get(
+            f"/api/commerce/dettes/resume/?client={self.autre_client_profil.pk}"
+        )
+        self.assertEqual(reponse.status_code, status.HTTP_400_BAD_REQUEST)
+
+        reponse = self.api_fournisseur.get("/api/commerce/dettes/resume/")
+        self.assertEqual(reponse.status_code, status.HTTP_400_BAD_REQUEST)

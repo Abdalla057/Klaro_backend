@@ -66,6 +66,7 @@ from .services import (
     annuler_vente,
     entree_stock,
     receptionner_commande,
+    resume_dettes_client,
     statistiques_fournisseur,
     statistiques_globales_commerce,
 )
@@ -695,6 +696,20 @@ class NotificationExterneViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(
             NotificationExterneSerializer(envois, many=True).data
         )
+
+
+class ResumeDettesClientView(APIView):
+    permission_classes = [permissions.IsAuthenticated, EstFournisseurCommerce]
+
+    def get(self, request):
+        client_param = request.query_params.get("client")
+        if not client_param:
+            raise ValidationError({"client": "Ce champ est obligatoire."})
+        try:
+            client_id = int(client_param)
+        except (TypeError, ValueError):
+            raise ValidationError({"client": "Ce champ doit être un entier."})
+        return Response(resume_dettes_client(_fournisseur(request), client_id))
 
 
 class DetteCommercialeViewSet(viewsets.ReadOnlyModelViewSet):

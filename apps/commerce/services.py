@@ -5,6 +5,8 @@ from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.clients.models import Client
+
 from .models import (
     CommandeAchat,
     DetteCommerciale,
@@ -807,6 +809,29 @@ def statistiques_fournisseur(fournisseur):
             }
             for item in top_produits
         ],
+    }
+
+
+def resume_dettes_client(fournisseur, client_id):
+    client = Client.objects.filter(pk=client_id, fournisseur=fournisseur).first()
+    if client is None:
+        raise ValidationError("Client introuvable pour ce fournisseur.")
+
+    agregats = DetteCommerciale.objects.filter(
+        fournisseur=fournisseur,
+        client=client,
+        statut__in=[
+            DetteCommerciale.Statut.OUVERTE,
+            DetteCommerciale.Statut.PARTIELLE,
+        ],
+    ).aggregate(total=Sum("montant_restant"), nombre=Count("id"))
+
+    return {
+        "client": client.pk,
+        "client_nom": client.utilisateur.get_full_name() or client.telephone,
+        "solde_du": str(client.solde_du),
+        "montant_total": str(agregats["total"] or Decimal("0.00")),
+        "nombre_dettes": agregats["nombre"] or 0,
     }
 
 

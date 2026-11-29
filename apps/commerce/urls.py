@@ -14,6 +14,7 @@ from .views import (
     NotificationExterneViewSet,
     ProduitViewSet,
     ReceptionViewSet,
+    ResumeDettesClientView,
     StatistiquesCommerceAdminView,
     StatistiquesCommerceView,
     VenteViewSet,
@@ -72,6 +73,11 @@ urlpatterns = [
         "configuration-notifications/",
         ConfigurationNotificationView.as_view(),
         name="configuration-notifications",
+    ),
+    path(
+        "dettes/resume/",
+        ResumeDettesClientView.as_view(),
+        name="dettes-resume-client",
     ),
     path("", include(router.urls)),
 ]
