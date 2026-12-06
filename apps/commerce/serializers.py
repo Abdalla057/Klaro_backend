@@ -501,13 +501,13 @@ class LigneVenteSerializer(serializers.ModelSerializer):
 
 class LigneVenteCreationSerializer(serializers.Serializer):
     type_ligne = serializers.ChoiceField(choices=["CATALOGUE", "LIBRE"], default="CATALOGUE")
-    produit = serializers.PrimaryKeyRelatedField(queryset=Produit.objects.all(), required=False, allow_null=True)
-    unite = serializers.PrimaryKeyRelatedField(queryset=ProduitUnite.objects.all(), required=False, allow_null=True)
-    nom_produit = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    produit = serializers.PrimaryKeyRelatedField(queryset=Produit.objects.all(), required=False, allow_null=True, default=None)
+    unite = serializers.PrimaryKeyRelatedField(queryset=ProduitUnite.objects.all(), required=False, allow_null=True, default=None)
+    nom_produit = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
     description = serializers.CharField(required=False, allow_blank=True, default="")
     unite_nom = serializers.CharField(required=False, allow_blank=True, default="")
     quantite = serializers.DecimalField(max_digits=12, decimal_places=3, min_value=Decimal("0.001"))
-    prix_unitaire = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False)
+    prix_unitaire = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False, allow_null=True)
     remise = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0"))
 
     def validate(self, attrs):
