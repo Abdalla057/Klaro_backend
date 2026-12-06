@@ -127,27 +127,26 @@ def generer_pdf_facture(facture):
     elements.append(Paragraph("Détail des articles", style_section))
 
     lignes = facture.lignes or []
-    donnees = [["Article", "Unité", "Qté", "Prix unitaire", "Sous-total"]]
+    donnees = [["Article", "Unité", "Qté", "Prix unitaire", "Remise", "Sous-total"]]
     for ligne in lignes:
+        nom = _texte(ligne.get("nom_produit") or ligne.get("description") or "Article")
+        desc = _texte(ligne.get("description"))
+        if desc and desc != nom:
+            nom = f"{nom}<br/><font size=7 color='#64748B'>{desc}</font>"
         donnees.append(
             [
-                Paragraph(_texte(ligne.get("nom_produit")), style_cellule),
-                Paragraph(_texte(ligne.get("unite_nom")), style_cellule),
+                Paragraph(nom, style_cellule),
+                Paragraph(_texte(ligne.get("unite_nom") or "-"), style_cellule),
                 Paragraph(_texte(ligne.get("quantite")), style_cellule_droite),
-                Paragraph(
-                    _montant(ligne.get("prix_unitaire"), devise),
-                    style_cellule_droite,
-                ),
-                Paragraph(
-                    _montant(ligne.get("sous_total"), devise),
-                    style_cellule_droite,
-                ),
+                Paragraph(_montant(ligne.get("prix_unitaire"), devise), style_cellule_droite),
+                Paragraph(_montant(ligne.get("remise") or 0, devise), style_cellule_droite),
+                Paragraph(_montant(ligne.get("sous_total"), devise), style_cellule_droite),
             ]
         )
 
     tableau = Table(
         donnees,
-        colWidths=[64 * mm, 28 * mm, 22 * mm, 30 * mm, 30 * mm],
+        colWidths=[56 * mm, 20 * mm, 16 * mm, 28 * mm, 24 * mm, 30 * mm],
         repeatRows=1,
     )
     tableau.setStyle(

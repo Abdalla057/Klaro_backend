@@ -26,6 +26,7 @@ from .models import (
     NotificationClient,
     NotificationExterne,
     Produit,
+    ProduitTemporaire,
     ProduitUnite,
     Reception,
     Vente,
@@ -55,6 +56,8 @@ from .serializers import (
     PaiementVenteCreationSerializer,
     PaiementVenteSerializer,
     ProduitSerializer,
+    ProduitTemporaireIntegrationSerializer,
+    ProduitTemporaireSerializer,
     ProduitUniteEcritureSerializer,
     ProduitUniteSerializer,
     ReceptionCreationSerializer,
@@ -65,7 +68,9 @@ from .serializers import (
 from .services import (
     annuler_vente,
     entree_stock,
+    integrer_produit_temporaire,
     receptionner_commande,
+    rechercher_produits_similaires,
     resume_dettes_client,
     statistiques_fournisseur,
     statistiques_globales_commerce,
@@ -225,6 +230,12 @@ class ProduitViewSet(viewsets.ModelViewSet):
                 MouvementStockSerializer(page, many=True).data
             )
         return Response(MouvementStockSerializer(queryset, many=True).data)
+
+    @action(detail=False, methods=["get"], url_path="similaires")
+    def similaires(self, request):
+        nom = request.query_params.get("nom", "")
+        resultats = rechercher_produits_similaires(fournisseur=_fournisseur(request), nom=nom)
+        return Response(resultats)
 
 
 class FournisseurMarchandiseViewSet(viewsets.ModelViewSet):
@@ -441,6 +452,9 @@ class VenteViewSet(
                 | Q(client__utilisateur__first_name__icontains=recherche)
                 | Q(client__utilisateur__last_name__icontains=recherche)
                 | Q(client__telephone__icontains=recherche)
+                | Q(client_nom_saisi__icontains=recherche)
+                | Q(client_prenom_saisi__icontains=recherche)
+                | Q(client_telephone_saisi__icontains=recherche)
             )
         date_debut = params.get("date_debut")
         if date_debut:
@@ -553,6 +567,7 @@ class FactureViewSet(viewsets.ReadOnlyModelViewSet):
                 Q(numero__icontains=recherche)
                 | Q(client_nom__icontains=recherche)
                 | Q(client_telephone__icontains=recherche)
+                | Q(vente__reference__icontains=recherche)
             )
         payee = _booleen_parametre(params.get("payee"))
         if payee is True:
@@ -576,6 +591,43 @@ class FactureViewSet(viewsets.ReadOnlyModelViewSet):
             f'inline; filename="facture-{facture.numero}.pdf"'
         )
         return response
+
+
+class ProduitTemporaireViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+    serializer_class = ProduitTemporaireSerializer
+    permission_classes = PERMISSIONS_FOURNISSEUR
+
+    def get_queryset(self):
+        qs = ProduitTemporaire.objects.filter(fournisseur=_fournisseur(self.request)).select_related("produit_officiel")
+        statut_param = self.request.query_params.get("statut")
+        if statut_param:
+            qs = qs.filter(statut=statut_param)
+        recherche = self.request.query_params.get("recherche")
+        if recherche:
+            qs = qs.filter(Q(nom__icontains=recherche) | Q(description__icontains=recherche))
+        return qs.order_by("-date_derniere_utilisation", "-id")
+
+    @action(detail=True, methods=["post"], url_path="integrer")
+    def integrer(self, request, pk=None):
+        temp = self.get_object()
+        serializer = ProduitTemporaireIntegrationSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        temp = integrer_produit_temporaire(
+            fournisseur=_fournisseur(request),
+            produit_temporaire=temp,
+            auteur=request.user,
+            **serializer.validated_data,
+        )
+        return Response(ProduitTemporaireSerializer(temp, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"], url_path="ignorer")
+    def ignorer(self, request, pk=None):
+        temp = self.get_object()
+        if temp.statut == ProduitTemporaire.Statut.INTEGRE:
+            raise ValidationError("Un produit déjà intégré ne peut pas être ignoré.")
+        temp.statut = ProduitTemporaire.Statut.IGNORE
+        temp.save(update_fields=["statut"])
+        return Response(ProduitTemporaireSerializer(temp, context=self.get_serializer_context()).data)
 
 
 class FactureParLienView(APIView):

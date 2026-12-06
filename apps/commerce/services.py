@@ -20,8 +20,11 @@ from .models import (
     NotificationExterne,
     PaiementVente,
     Produit,
+    ProduitUnite,
+    ProduitTemporaire,
     Reception,
     Vente,
+    normaliser_nom_produit,
 )
 from .notifications import preparer_notifications_externes
 
@@ -65,10 +68,13 @@ def _quantite(valeur, champ="quantite", minimum=Decimal("0.001")):
 
 
 def _verifier_client(fournisseur, client):
+    if client is None:
+        return
     if client.fournisseur_id != fournisseur.pk:
         raise PermissionDenied(
             "Ce client n'appartient pas à votre entreprise."
         )
+
 
 
 def _appliquer_mouvement_stock(
@@ -331,16 +337,15 @@ def _creer_facture(vente, prepared):
     annee = timezone.localdate(vente.date_creation).year
     numero = f"FAC-{annee}-{vente.pk:06d}"
     fournisseur = vente.fournisseur
-    client = vente.client
     facture = Facture.objects.create(
         vente=vente,
         numero=numero,
         nom_commerce=fournisseur.nom_entreprise,
         fournisseur_adresse=fournisseur.adresse,
         fournisseur_telephone=fournisseur.telephone,
-        client_nom=client.nom_complet,
-        client_telephone=client.telephone,
-        client_adresse=client.adresse,
+        client_nom=vente.client_nom_affiche,
+        client_telephone=vente.client_telephone_affiche or "",
+        client_adresse=vente.client_adresse_affiche or "",
         montant_total=vente.montant_total,
         montant_paye=vente.montant_paye,
         reste_a_payer=vente.reste_a_payer,
@@ -349,10 +354,13 @@ def _creer_facture(vente, prepared):
         lignes=[
             {
                 "nom_produit": item["nom_produit"],
-                "unite_nom": item["unite_nom"],
+                "description": item.get("description", ""),
+                "unite_nom": item.get("unite_nom", ""),
                 "quantite": str(item["quantite"]),
                 "prix_unitaire": str(item["prix_unitaire"]),
+                "remise": str(item.get("remise", Decimal("0.00"))),
                 "sous_total": str(item["sous_total"]),
+                "type_ligne": item.get("type_ligne", "CATALOGUE"),
             }
             for item in prepared
         ],
@@ -360,21 +368,19 @@ def _creer_facture(vente, prepared):
     EvenementFacture.objects.create(
         facture=facture,
         type_evenement=EvenementFacture.Type.CREATION,
-        description="Facture générée automatiquement à la validation de la vente.",
-        donnees={
-            "vente": vente.reference,
-            "numero": numero,
-            "montant_total": str(vente.montant_total),
-        },
+        description="Facture generee automatiquement.",
+        donnees={"vente": vente.reference, "numero": numero, "montant_total": str(vente.montant_total), "source": vente.source},
     )
     return facture
 
 
 def _creer_notification_vente(vente, facture):
+    if not vente.client_id:
+        return None
     reste = vente.reste_a_payer
     message = (
-        f"Une nouvelle facture de {vente.montant_total} {facture.devise} a "
-        f"été émise à votre nom. Reste à payer : {reste} {facture.devise}."
+        f"Une nouvelle facture de {vente.montant_total} {facture.devise} a ete emise a votre nom. "
+        f"Reste a payer : {reste} {facture.devise}."
     )
     notification = NotificationClient.objects.create(
         client=vente.client,
@@ -390,7 +396,166 @@ def _creer_notification_vente(vente, facture):
     return notification
 
 
+
+def _normaliser_client_occasionnel(payload):
+    if not payload:
+        return {}
+    nom = str(payload.get("nom", "")).strip()
+    prenom = str(payload.get("prenom", "")).strip()
+    telephone = str(payload.get("telephone", "")).strip()
+    adresse = str(payload.get("adresse", "")).strip()
+    if not (nom or prenom or telephone):
+        raise ValidationError({"client_occasionnel": "Renseignez au moins le nom, prenom ou telephone du client occasionnel."})
+    return {"client_nom_saisi": nom, "client_prenom_saisi": prenom, "client_telephone_saisi": telephone, "client_adresse_saisi": adresse}
+
+
+def _resoudre_ou_creer_produit_temporaire(*, fournisseur, nom, description="", prix_utilise=Decimal("0.00")):
+    nom = str(nom).strip()
+    if not nom:
+        raise ValidationError({"lignes": "Le nom du produit libre est obligatoire."})
+    normalise = normaliser_nom_produit(nom)
+    temp = ProduitTemporaire.objects.filter(fournisseur=fournisseur, nom_normalise=normalise, statut=ProduitTemporaire.Statut.EN_ATTENTE).order_by("-date_derniere_utilisation", "-id").first()
+    if temp is None:
+        return ProduitTemporaire.objects.create(fournisseur=fournisseur, nom=nom, description=str(description or "").strip(), prix_utilise=_montant(prix_utilise, "prix_unitaire", Decimal("0")), nombre_factures=1)
+    ProduitTemporaire.objects.filter(pk=temp.pk).update(nombre_factures=F("nombre_factures") + 1, prix_utilise=_montant(prix_utilise, "prix_unitaire", Decimal("0")), description=str(description).strip() if description else temp.description, date_derniere_utilisation=timezone.now())
+    temp.refresh_from_db()
+    return temp
+
+
+def rechercher_produits_similaires(*, fournisseur, nom, limite=8):
+    terme = str(nom or "").strip()
+    normalise = normaliser_nom_produit(terme)
+    if len(normalise) < 2:
+        return []
+    tokens = [t for t in normalise.split(" ") if len(t) >= 2]
+    qs = Produit.objects.filter(fournisseur=fournisseur, actif=True)
+    q = Q(nom__icontains=terme)
+    for token in tokens[:5]:
+        q |= Q(nom__icontains=token) | Q(reference__icontains=token)
+    candidats = list(qs.filter(q).prefetch_related("unites")[:30])
+    scored = []
+    for pr in candidats:
+        pn = normaliser_nom_produit(pr.nom)
+        score = 0
+        if pn == normalise: score += 100
+        if normalise and (normalise in pn or pn in normalise): score += 40
+        score += 10 * sum(1 for t in tokens if t in pn)
+        if score > 0: scored.append((score, pr))
+    scored.sort(key=lambda x: (-x[0], x[1].nom.lower()))
+    result = []
+    for _, pr in scored[:limite]:
+        base = pr.unites.filter(est_base=True).first() or pr.unites.order_by("-est_base", "id").first()
+        result.append({"id": pr.pk, "nom": pr.nom, "reference": pr.reference, "prix_vente": str(pr.prix_vente), "unite_base": pr.unite_base, "unite_id": base.pk if base else None, "prix_effectif": str(base.prix_effectif) if base else str(pr.prix_vente)})
+    return result
+
+
 @transaction.atomic
+def creer_facturation_rapide(*, fournisseur, client=None, client_occasionnel=None, lignes, montant_paye=0, mode_paiement=Vente.ModePaiement.ESPECES, cle_idempotence=None, auteur=None):
+    """Facturation rapide: cree vente+facture sans AUCUN mouvement de stock."""
+    if client is not None:
+        _verifier_client(fournisseur, client)
+    if cle_idempotence:
+        existante = Vente.objects.select_related("client", "fournisseur", "facture").filter(fournisseur=fournisseur, cle_idempotence=cle_idempotence).first()
+        if existante is not None:
+            return existante
+    if not lignes:
+        raise ValidationError({"lignes": "Au moins une ligne est requise."})
+
+    ids_produits = sorted({int(l["produit"].pk if hasattr(l.get("produit"), "pk") else l["produit"]) for l in lignes if l.get("produit")})
+    produits = {p.pk: p for p in Produit.objects.filter(pk__in=ids_produits, fournisseur=fournisseur)} if ids_produits else {}
+    if len(produits) != len(ids_produits):
+        raise ValidationError({"lignes": "Un produit est introuvable ou n'appartient pas a votre entreprise."})
+    unites_ids = sorted({int(l["unite"].pk if hasattr(l.get("unite"), "pk") else l["unite"]) for l in lignes if l.get("unite")})
+    unites = {u.pk: u for u in ProduitUnite.objects.select_related("produit").filter(pk__in=unites_ids)} if unites_ids else {}
+
+    prepared = []
+    total = Decimal("0")
+    for ligne in lignes:
+        type_ligne = ligne.get("type_ligne", "CATALOGUE")
+        quantite = _quantite(ligne.get("quantite"), "quantite", Decimal("0.001"))
+        remise = _montant(ligne.get("remise", 0), "remise", Decimal("0"))
+        if type_ligne == "LIBRE":
+            nom = str(ligne.get("nom_produit", "")).strip()
+            description = str(ligne.get("description", "")).strip()
+            prix_unitaire = _montant(ligne.get("prix_unitaire", 0), "prix_unitaire", Decimal("0"))
+            sous_total = (prix_unitaire * quantite - remise).quantize(Decimal("0.01"))
+            if sous_total < 0:
+                raise ValidationError({"lignes": "La remise ne peut pas depasser le montant de la ligne."})
+            temp = _resoudre_ou_creer_produit_temporaire(fournisseur=fournisseur, nom=nom, description=description, prix_utilise=prix_unitaire)
+            total += sous_total
+            prepared.append({"type_ligne": LigneVente.TypeLigne.LIBRE, "produit": None, "unite": None, "produit_temporaire": temp, "nom_produit": nom, "description": description, "unite_nom": str(ligne.get("unite_nom", "")).strip(), "quantite": quantite, "quantite_base": Decimal("0.000"), "prix_unitaire": prix_unitaire, "remise": remise, "prix_achat_unitaire": Decimal("0.00"), "sous_total": sous_total})
+        else:
+            produit = produits[int(ligne["produit"].pk if hasattr(ligne.get("produit"), "pk") else ligne["produit"])]
+            unite_obj = ligne.get("unite")
+            unite = unites.get(int(unite_obj.pk if hasattr(unite_obj, "pk") else unite_obj))
+            if unite is None or unite.produit_id != produit.pk:
+                raise ValidationError({"lignes": f"L'unite ne correspond pas au produit {produit.nom}."})
+            prix_unitaire = _montant(ligne.get("prix_unitaire", unite.prix_effectif), "prix_unitaire", Decimal("0"))
+            sous_total = (prix_unitaire * quantite - remise).quantize(Decimal("0.01"))
+            if sous_total < 0:
+                raise ValidationError({"lignes": "La remise ne peut pas depasser le montant de la ligne."})
+            total += sous_total
+            prepared.append({"type_ligne": LigneVente.TypeLigne.CATALOGUE, "produit": produit, "unite": unite, "produit_temporaire": None, "nom_produit": produit.nom, "description": str(ligne.get("description", "") or produit.description or "").strip(), "unite_nom": unite.nom, "quantite": quantite, "quantite_base": (quantite * unite.facteur_conversion).quantize(Decimal("0.001")), "prix_unitaire": prix_unitaire, "remise": remise, "prix_achat_unitaire": produit.prix_achat, "sous_total": sous_total})
+
+    total = total.quantize(Decimal("0.01"))
+    montant_paye = _montant(montant_paye, "montant_paye", Decimal("0"))
+    if montant_paye > total:
+        raise ValidationError({"montant_paye": "Le montant paye ne peut pas depasser le total."})
+    if montant_paye == 0:
+        mode_paiement = Vente.ModePaiement.CREDIT
+    elif mode_paiement in (Vente.ModePaiement.CREDIT, Vente.ModePaiement.PARTIEL):
+        raise ValidationError({"mode_paiement": "Choisissez un moyen de paiement reel lorsque montant_paye > 0."})
+
+    client_data = {}
+    type_client = Vente.TypeClient.COMPTE
+    if client is None:
+        type_client = Vente.TypeClient.OCCASIONNEL
+        client_data = _normaliser_client_occasionnel(client_occasionnel)
+
+    try:
+        with transaction.atomic():
+            vente = Vente.objects.create(fournisseur=fournisseur, client=client, type_client=type_client, source=Vente.Source.FACTURATION_RAPIDE, statut=Vente.Statut.VALIDEE, montant_total=total, montant_paye=montant_paye, reste_a_payer=total - montant_paye, mode_paiement=mode_paiement, cle_idempotence=cle_idempotence or None, auteur=auteur, **client_data)
+    except IntegrityError:
+        existante = Vente.objects.select_related("client", "fournisseur", "facture").filter(fournisseur=fournisseur, cle_idempotence=cle_idempotence).first()
+        if existante is None: raise
+        return existante
+
+    for item in prepared:
+        LigneVente.objects.create(vente=vente, type_ligne=item["type_ligne"], produit=item["produit"], unite=item["unite"], produit_temporaire=item["produit_temporaire"], nom_produit=item["nom_produit"], description=item["description"], unite_nom=item["unite_nom"], quantite=item["quantite"], quantite_base=item["quantite_base"], prix_unitaire=item["prix_unitaire"], remise=item["remise"], prix_achat_unitaire=item["prix_achat_unitaire"], sous_total=item["sous_total"])
+
+    facture = _creer_facture(vente, prepared)
+    vente.numero_facture = facture.numero
+    vente.save(update_fields=["numero_facture"])
+    if montant_paye > 0:
+        PaiementVente.objects.create(vente=vente, montant=montant_paye, mode_paiement=mode_paiement, commentaire="Paiement enregistre lors de la facturation.", auteur=auteur)
+    if vente.reste_a_payer > 0 and client is not None:
+        DetteCommerciale.objects.create(fournisseur=fournisseur, client=client, vente=vente, montant_initial=vente.reste_a_payer, montant_restant=vente.reste_a_payer, statut=DetteCommerciale.Statut.PARTIELLE if montant_paye > 0 else DetteCommerciale.Statut.OUVERTE)
+    _creer_notification_vente(vente, facture)
+    return Vente.objects.select_related("client", "fournisseur", "facture").get(pk=vente.pk)
+
+
+@transaction.atomic
+def integrer_produit_temporaire(*, fournisseur, produit_temporaire, nom, prix_vente, prix_achat=0, description="", categorie=None, reference="", unite_base="unité", seuil_alerte=0, image=None, stock_initial=0, auteur=None):
+    temp = ProduitTemporaire.objects.select_for_update().get(pk=produit_temporaire.pk, fournisseur=fournisseur)
+    if temp.statut == ProduitTemporaire.Statut.INTEGRE and temp.produit_officiel_id:
+        raise ValidationError("Ce produit temporaire est déjà intégré au catalogue.")
+    if Produit.objects.filter(fournisseur=fournisseur, nom__iexact=nom.strip()).exists():
+        raise ValidationError({"nom": "Un produit du catalogue porte déjà ce nom."})
+    produit = Produit.objects.create(fournisseur=fournisseur, categorie=categorie, nom=nom.strip(), reference=reference.strip(), description=description.strip() or temp.description, unite_base=unite_base.strip() or "unité", prix_achat=_montant(prix_achat, "prix_achat", Decimal("0")), prix_vente=_montant(prix_vente, "prix_vente", Decimal("0")), seuil_alerte=_decimal(seuil_alerte, "seuil_alerte", Decimal("0")), image=image)
+    from .models import ProduitUnite
+    if not produit.unites.filter(est_base=True).exists():
+        ProduitUnite.objects.create(produit=produit, nom=produit.unite_base, facteur_conversion=Decimal("1"), prix_vente=None, est_base=True)
+    stock_initial = _decimal(stock_initial or 0, "stock_initial", Decimal("0"))
+    if stock_initial > 0:
+        entree_stock(produit, stock_initial, motif="Stock initial (integration produit temporaire)", auteur=auteur)
+        produit.refresh_from_db(fields=["stock_actuel"])
+    temp.produit_officiel = produit
+    temp.statut = ProduitTemporaire.Statut.INTEGRE
+    temp.date_integration = timezone.now()
+    temp.save(update_fields=["produit_officiel", "statut", "date_integration", "nom_normalise"])
+    return temp
+
+
 def creer_vente(
     *,
     fournisseur,
@@ -595,7 +760,7 @@ def ajouter_paiement_vente(
     auteur=None,
 ):
     vente = (
-        Vente.objects.select_for_update()
+        Vente.objects.select_for_update(of=("self",))
         .select_related("client", "fournisseur")
         .get(pk=vente.pk)
     )
@@ -649,55 +814,46 @@ def ajouter_paiement_vente(
         dette.save(update_fields=["montant_restant", "statut", "date_modification"])
 
     facture = Facture.objects.filter(vente=vente).first()
-    notification = NotificationClient.objects.create(
-        client=vente.client,
-        fournisseur=vente.fournisseur,
-        vente=vente,
-        facture=facture,
-        type_notification=NotificationClient.Type.PAIEMENT_RECU,
-        titre="Paiement reçu",
-        message=(
-            f"Nous avons reçu un paiement de {montant} {devise}. "
-            f"Reste à payer : {vente.reste_a_payer} {devise}."
-        ),
-        lien=(
-            f"/client/factures?facture={facture.pk}"
-            if facture
-            else "/client/factures"
-        ),
-    )
-    preparer_notifications_externes(notification)
+    if vente.client_id:
+        notification = NotificationClient.objects.create(
+            client=vente.client,
+            fournisseur=vente.fournisseur,
+            vente=vente,
+            facture=facture,
+            type_notification=NotificationClient.Type.PAIEMENT_RECU,
+            titre="Paiement recu",
+            message=(f"Nous avons recu un paiement de {montant} {devise}. Reste a payer : {vente.reste_a_payer} {devise}."),
+            lien=(f"/client/factures?facture={facture.pk}" if facture else "/client/factures"),
+        )
+        preparer_notifications_externes(notification)
     return paiement
 
 
 @transaction.atomic
 def annuler_vente(vente, motif="", auteur=None):
-    """Annule une vente à crédit non payée et restaure le stock.
-
-    Les ventes déjà partiellement ou totalement payées nécessitent un flux de
-    remboursement qui n'est pas pris en charge ici : elles sont refusées.
-    """
+    """Annule une vente non payee. Restaure le stock uniquement pour les ventes standard."""
     vente = (
-        Vente.objects.select_for_update()
+        Vente.objects.select_for_update(of=("self",))
         .select_related("client", "fournisseur")
         .get(pk=vente.pk)
     )
     if vente.statut != Vente.Statut.VALIDEE:
-        raise ValidationError("Seule une vente validée peut être annulée.")
+        raise ValidationError("Seule une vente validee peut etre annulee.")
     if vente.montant_paye != 0:
-        raise ValidationError(
-            "Une vente déjà payée ne peut pas être annulée sans remboursement."
-        )
+        raise ValidationError("Une vente deja payee ne peut pas etre annulee sans remboursement.")
 
-    for ligne in vente.lignes.select_related("produit"):
-        _appliquer_mouvement_stock(
-            produit=ligne.produit,
-            type_mouvement=MouvementStock.Type.ENTREE,
-            quantite_base=ligne.quantite_base,
-            motif=motif or f"Annulation vente {vente.reference}",
-            vente=vente,
-            auteur=auteur,
-        )
+    if vente.source != Vente.Source.FACTURATION_RAPIDE:
+        for ligne in vente.lignes.select_related("produit"):
+            if ligne.produit_id is None:
+                continue
+            _appliquer_mouvement_stock(
+                produit=ligne.produit,
+                type_mouvement=MouvementStock.Type.ENTREE,
+                quantite_base=ligne.quantite_base,
+                motif=motif or f"Annulation vente {vente.reference}",
+                vente=vente,
+                auteur=auteur,
+            )
 
     vente.statut = Vente.Statut.ANNULEE
     vente.save(update_fields=["statut"])
@@ -710,24 +866,18 @@ def annuler_vente(vente, motif="", auteur=None):
 
     facture = Facture.objects.filter(vente=vente).first()
     devise = facture.devise if facture else devise_fournisseur(vente.fournisseur)
-    notification = NotificationClient.objects.create(
-        client=vente.client,
-        fournisseur=vente.fournisseur,
-        vente=vente,
-        facture=facture,
-        type_notification=NotificationClient.Type.VENTE_ANNULEE,
-        titre="Vente annulée",
-        message=(
-            f"La vente {vente.reference} d'un montant de "
-            f"{vente.montant_total} {devise} a été annulée."
-        ),
-        lien=(
-            f"/client/factures?facture={facture.pk}"
-            if facture
-            else "/client/factures"
-        ),
-    )
-    preparer_notifications_externes(notification)
+    if vente.client_id:
+        notification = NotificationClient.objects.create(
+            client=vente.client,
+            fournisseur=vente.fournisseur,
+            vente=vente,
+            facture=facture,
+            type_notification=NotificationClient.Type.VENTE_ANNULEE,
+            titre="Vente annulee",
+            message=f"La vente {vente.reference} d'un montant de {vente.montant_total} {devise} a ete annulee.",
+            lien=f"/client/factures?facture={facture.pk}" if facture else "/client/factures",
+        )
+        preparer_notifications_externes(notification)
     return vente
 
 

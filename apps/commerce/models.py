@@ -1,3 +1,5 @@
+﻿import re
+import unicodedata
 import uuid
 from decimal import Decimal
 
@@ -14,6 +16,14 @@ def generer_reference(prefixe):
 
 def generer_reference_vente():
     return generer_reference("VTE")
+
+
+def normaliser_nom_produit(valeur):
+    valeur = unicodedata.normalize("NFKD", str(valeur or ""))
+    valeur = "".join(c for c in valeur if not unicodedata.combining(c))
+    valeur = valeur.lower().strip()
+    valeur = re.sub(r"[^a-z0-9]+", " ", valeur)
+    return re.sub(r"\s+", " ", valeur).strip()
 
 
 class CategorieProduit(models.Model):
@@ -199,6 +209,59 @@ class ProduitUnite(models.Model):
         return f"{self.nom} ({self.produit.nom})"
 
 
+
+class ProduitTemporaire(models.Model):
+    """Produit libre saisi lors d'une facturation, en attente d'integration catalogue."""
+
+    class Statut(models.TextChoices):
+        EN_ATTENTE = "EN_ATTENTE", "En attente"
+        INTEGRE = "INTEGRE", "Integre au catalogue"
+        IGNORE = "IGNORE", "Ignore"
+
+    fournisseur = models.ForeignKey(
+        "fournisseurs.Fournisseur",
+        on_delete=models.PROTECT,
+        related_name="produits_temporaires",
+    )
+    nom = models.CharField(max_length=255)
+    nom_normalise = models.CharField(max_length=255, db_index=True)
+    description = models.TextField(blank=True)
+    prix_utilise = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+    nombre_factures = models.PositiveIntegerField(default=0)
+    statut = models.CharField(
+        max_length=20,
+        choices=Statut.choices,
+        default=Statut.EN_ATTENTE,
+    )
+    produit_officiel = models.ForeignKey(
+        Produit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sources_temporaires",
+    )
+    date_premiere_utilisation = models.DateTimeField(auto_now_add=True)
+    date_derniere_utilisation = models.DateTimeField(auto_now=True)
+    date_integration = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-date_derniere_utilisation", "-id"]
+        indexes = [
+            models.Index(fields=["fournisseur", "statut"]),
+            models.Index(fields=["fournisseur", "nom_normalise"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.nom_normalise = normaliser_nom_produit(self.nom)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.nom} ({self.get_statut_display()})"
 class FournisseurMarchandise(models.Model):
     """Fournisseur de marchandises (grossiste) enregistré par un commerçant."""
 
@@ -434,91 +497,56 @@ class MouvementStock(models.Model):
         return f"{self.get_type_mouvement_display()} {self.quantite_base}"
 
 
+
 class Vente(models.Model):
-    """Vente validée, rattachée à un client du fournisseur."""
+    """Vente/facture commerciale. La facturation rapide ne touche jamais au stock."""
 
     class Statut(models.TextChoices):
-        VALIDEE = "VALIDEE", "Validée"
-        ANNULEE = "ANNULEE", "Annulée"
+        VALIDEE = "VALIDEE", "Validee"
+        ANNULEE = "ANNULEE", "Annulee"
 
     class ModePaiement(models.TextChoices):
-        ESPECES = "ESPECES", "Espèces"
+        ESPECES = "ESPECES", "Especes"
         WAVE = "WAVE", "Wave"
         ORANGE_MONEY = "ORANGE_MONEY", "Orange Money"
         VIREMENT = "VIREMENT", "Virement bancaire"
         PARTIEL = "PARTIEL", "Paiement partiel"
-        CREDIT = "CREDIT", "Vente à crédit"
+        CREDIT = "CREDIT", "Vente a credit"
 
-    reference = models.CharField(
-        max_length=40,
-        unique=True,
-        editable=False,
-        default=generer_reference_vente,
-    )
-    numero_facture = models.CharField(
-        max_length=30,
-        unique=True,
-        null=True,
-        blank=True,
-    )
-    fournisseur = models.ForeignKey(
-        "fournisseurs.Fournisseur",
-        on_delete=models.PROTECT,
-        related_name="ventes_commerce",
-    )
-    client = models.ForeignKey(
-        "clients.Client",
-        on_delete=models.PROTECT,
-        related_name="ventes_commerce",
-    )
-    statut = models.CharField(
-        max_length=20,
-        choices=Statut.choices,
-        default=Statut.VALIDEE,
-    )
+    class TypeClient(models.TextChoices):
+        COMPTE = "COMPTE", "Client compte"
+        OCCASIONNEL = "OCCASIONNEL", "Client occasionnel"
+
+    class Source(models.TextChoices):
+        STANDARD = "STANDARD", "Vente standard"
+        FACTURATION_RAPIDE = "FACTURATION_RAPIDE", "Facturation rapide"
+
+    reference = models.CharField(max_length=40, unique=True, editable=False, default=generer_reference_vente)
+    numero_facture = models.CharField(max_length=30, unique=True, null=True, blank=True)
+    fournisseur = models.ForeignKey("fournisseurs.Fournisseur", on_delete=models.PROTECT, related_name="ventes_commerce")
+    client = models.ForeignKey("clients.Client", on_delete=models.PROTECT, null=True, blank=True, related_name="ventes_commerce")
+    type_client = models.CharField(max_length=20, choices=TypeClient.choices, default=TypeClient.COMPTE)
+    client_nom_saisi = models.CharField(max_length=255, blank=True)
+    client_prenom_saisi = models.CharField(max_length=255, blank=True)
+    client_telephone_saisi = models.CharField(max_length=20, blank=True)
+    client_adresse_saisi = models.CharField(max_length=255, blank=True)
+    source = models.CharField(max_length=30, choices=Source.choices, default=Source.STANDARD)
+    statut = models.CharField(max_length=20, choices=Statut.choices, default=Statut.VALIDEE)
     montant_total = models.DecimalField(max_digits=14, decimal_places=2)
-    montant_paye = models.DecimalField(
-        max_digits=14,
-        decimal_places=2,
-        default=0,
-        validators=[MinValueValidator(Decimal("0"))],
-    )
+    montant_paye = models.DecimalField(max_digits=14, decimal_places=2, default=0, validators=[MinValueValidator(Decimal("0"))])
     reste_a_payer = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    mode_paiement = models.CharField(
-        max_length=20,
-        choices=ModePaiement.choices,
-        default=ModePaiement.ESPECES,
-    )
+    mode_paiement = models.CharField(max_length=20, choices=ModePaiement.choices, default=ModePaiement.ESPECES)
     cle_idempotence = models.CharField(max_length=100, blank=True, null=True)
-    auteur = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="ventes_commerce_effectuees",
-    )
+    auteur = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="ventes_commerce_effectuees")
     date_creation = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-date_creation", "-id"]
         constraints = [
-            models.UniqueConstraint(
-                fields=["fournisseur", "cle_idempotence"],
-                condition=models.Q(cle_idempotence__isnull=False),
-                name="unique_vente_idempotence_fournisseur",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(montant_total__gte=0),
-                name="vente_montant_total_positif",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(montant_paye__gte=0),
-                name="vente_montant_paye_positif",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(reste_a_payer__gte=0),
-                name="vente_reste_positif",
-            ),
+            models.UniqueConstraint(fields=["fournisseur", "cle_idempotence"], condition=models.Q(cle_idempotence__isnull=False), name="unique_vente_idempotence_fournisseur"),
+            models.CheckConstraint(condition=models.Q(montant_total__gte=0), name="vente_montant_total_positif"),
+            models.CheckConstraint(condition=models.Q(montant_paye__gte=0), name="vente_montant_paye_positif"),
+            models.CheckConstraint(condition=models.Q(reste_a_payer__gte=0), name="vente_reste_positif"),
         ]
         indexes = [
             models.Index(fields=["fournisseur", "-date_creation"]),
@@ -527,60 +555,80 @@ class Vente(models.Model):
         ]
 
     def clean(self):
-        if self.client_id and self.fournisseur_id:
-            if self.client.fournisseur_id != self.fournisseur_id:
-                raise ValidationError(
-                    "Le client doit appartenir au même fournisseur que la vente."
-                )
-        if self.montant_paye is not None and self.montant_total is not None:
-            if self.montant_paye > self.montant_total:
-                raise ValidationError(
-                    "Le montant payé ne peut pas dépasser le montant total."
-                )
+        if self.client_id and self.fournisseur_id and self.client.fournisseur_id != self.fournisseur_id:
+            raise ValidationError("Le client doit appartenir au meme fournisseur que la vente.")
+        if self.type_client == self.TypeClient.COMPTE and not self.client_id:
+            raise ValidationError("Un client compte est requis.")
+        if self.type_client == self.TypeClient.OCCASIONNEL and not (self.client_nom_saisi or self.client_prenom_saisi or self.client_telephone_saisi):
+            raise ValidationError("Les informations du client occasionnel sont requises.")
+        if self.montant_paye is not None and self.montant_total is not None and self.montant_paye > self.montant_total:
+            raise ValidationError("Le montant paye ne peut pas depasser le montant total.")
 
     @property
     def est_soldee(self):
         return self.reste_a_payer <= 0
 
+    @property
+    def client_nom_affiche(self):
+        if self.client_id:
+            return self.client.nom_complet
+        nom = " ".join(part for part in [self.client_prenom_saisi, self.client_nom_saisi] if part).strip()
+        return nom or "Client occasionnel"
+
+    @property
+    def client_telephone_affiche(self):
+        if self.client_id:
+            return self.client.telephone
+        return self.client_telephone_saisi
+
+    @property
+    def client_adresse_affiche(self):
+        if self.client_id:
+            return self.client.adresse
+        return self.client_adresse_saisi
+
+    @property
+    def client_compte_active(self):
+        if self.client_id:
+            return self.client.compte_active
+        return None
+
     def __str__(self):
         return f"{self.reference} - {self.montant_total}"
 
-
 class LigneVente(models.Model):
-    """Ligne de vente avec instantané du nom, de l'unité et des prix."""
+    """Ligne de vente/facture. Snapshot immuable; peut etre catalogue ou libre."""
 
-    vente = models.ForeignKey(
-        Vente,
-        on_delete=models.CASCADE,
-        related_name="lignes",
-    )
-    produit = models.ForeignKey(
-        Produit,
-        on_delete=models.PROTECT,
-        related_name="lignes_vente",
-    )
-    unite = models.ForeignKey(
-        ProduitUnite,
-        on_delete=models.PROTECT,
-        related_name="lignes_vente",
-    )
+    class TypeLigne(models.TextChoices):
+        CATALOGUE = "CATALOGUE", "Produit catalogue"
+        LIBRE = "LIBRE", "Produit libre"
+
+    vente = models.ForeignKey(Vente, on_delete=models.CASCADE, related_name="lignes")
+    type_ligne = models.CharField(max_length=20, choices=TypeLigne.choices, default=TypeLigne.CATALOGUE)
+    produit = models.ForeignKey(Produit, on_delete=models.PROTECT, null=True, blank=True, related_name="lignes_vente")
+    unite = models.ForeignKey(ProduitUnite, on_delete=models.PROTECT, null=True, blank=True, related_name="lignes_vente")
+    produit_temporaire = models.ForeignKey("ProduitTemporaire", on_delete=models.SET_NULL, null=True, blank=True, related_name="lignes_vente")
     nom_produit = models.CharField(max_length=255)
-    unite_nom = models.CharField(max_length=50)
+    description = models.TextField(blank=True)
+    unite_nom = models.CharField(max_length=50, blank=True)
     quantite = models.DecimalField(max_digits=12, decimal_places=3)
-    quantite_base = models.DecimalField(max_digits=14, decimal_places=3)
+    quantite_base = models.DecimalField(max_digits=14, decimal_places=3, default=0)
     prix_unitaire = models.DecimalField(max_digits=12, decimal_places=2)
-    prix_achat_unitaire = models.DecimalField(
-        max_digits=12,
-        decimal_places=2,
-        default=0,
-    )
+    remise = models.DecimalField(max_digits=12, decimal_places=2, default=0, validators=[MinValueValidator(Decimal("0"))])
+    prix_achat_unitaire = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     sous_total = models.DecimalField(max_digits=14, decimal_places=2)
 
     class Meta:
         ordering = ["id"]
 
+    def clean(self):
+        if self.type_ligne == self.TypeLigne.CATALOGUE and (not self.produit_id or not self.unite_id):
+            raise ValidationError("Une ligne catalogue doit référencer un produit et une unité.")
+        if self.type_ligne == self.TypeLigne.LIBRE and not self.nom_produit:
+            raise ValidationError("Une ligne libre doit avoir un nom produit.")
+
     def __str__(self):
-        return f"{self.nom_produit} × {self.quantite}"
+        return f"{self.nom_produit} x {self.quantite}"
 
 
 class PaiementVente(models.Model):
@@ -763,6 +811,8 @@ class NotificationClient(models.Model):
     client = models.ForeignKey(
         "clients.Client",
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name="notifications_commerce",
     )
     fournisseur = models.ForeignKey(
@@ -875,3 +925,4 @@ class ConfigurationNotification(models.Model):
 
     def __str__(self):
         return f"Notifications de {self.fournisseur}"
+

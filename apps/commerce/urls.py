@@ -13,6 +13,7 @@ from .views import (
     NotificationClientViewSet,
     NotificationExterneViewSet,
     ProduitViewSet,
+    ProduitTemporaireViewSet,
     ReceptionViewSet,
     ResumeDettesClientView,
     StatistiquesCommerceAdminView,
@@ -23,6 +24,7 @@ from .views import (
 router = DefaultRouter()
 router.register("categories", CategorieProduitViewSet, basename="categorie")
 router.register("produits", ProduitViewSet, basename="produit")
+router.register("produits-temporaires", ProduitTemporaireViewSet, basename="produit-temporaire")
 router.register(
     "fournisseurs-marchandises",
     FournisseurMarchandiseViewSet,

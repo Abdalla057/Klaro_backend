@@ -20,6 +20,7 @@ from .models import (
     NotificationExterne,
     PaiementVente,
     Produit,
+    ProduitTemporaire,
     ProduitUnite,
     Reception,
     Vente,
@@ -28,8 +29,11 @@ from .notifications import lien_public_facture
 from .services import (
     ajouter_paiement_vente,
     creer_commande_achat,
+    creer_facturation_rapide,
     creer_vente,
     entree_stock,
+    integrer_produit_temporaire,
+    rechercher_produits_similaires,
 )
 
 
@@ -482,43 +486,48 @@ class LigneVenteSerializer(serializers.ModelSerializer):
         model = LigneVente
         fields = [
             "id",
+            "type_ligne",
             "produit",
+            "produit_temporaire",
             "nom_produit",
+            "description",
             "unite_nom",
             "quantite",
-            "quantite_base",
             "prix_unitaire",
+            "remise",
             "sous_total",
         ]
 
 
 class LigneVenteCreationSerializer(serializers.Serializer):
-    produit = serializers.PrimaryKeyRelatedField(queryset=Produit.objects.all())
-    unite = serializers.PrimaryKeyRelatedField(
-        queryset=ProduitUnite.objects.all()
-    )
-    quantite = serializers.DecimalField(
-        max_digits=12,
-        decimal_places=3,
-        min_value=Decimal("0.001"),
-    )
-    prix_unitaire = serializers.DecimalField(
-        max_digits=12,
-        decimal_places=2,
-        min_value=Decimal("0"),
-        required=False,
-    )
+    type_ligne = serializers.ChoiceField(choices=["CATALOGUE", "LIBRE"], default="CATALOGUE")
+    produit = serializers.PrimaryKeyRelatedField(queryset=Produit.objects.all(), required=False, allow_null=True)
+    unite = serializers.PrimaryKeyRelatedField(queryset=ProduitUnite.objects.all(), required=False, allow_null=True)
+    nom_produit = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+    unite_nom = serializers.CharField(required=False, allow_blank=True, default="")
+    quantite = serializers.DecimalField(max_digits=12, decimal_places=3, min_value=Decimal("0.001"))
+    prix_unitaire = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False)
+    remise = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0"))
+
+    def validate(self, attrs):
+        t = attrs.get("type_ligne", "CATALOGUE")
+        if t == "CATALOGUE":
+            if not attrs.get("produit") or not attrs.get("unite"):
+                raise serializers.ValidationError("Produit et unité requis pour une ligne catalogue.")
+        else:
+            if not str(attrs.get("nom_produit", "")).strip():
+                raise serializers.ValidationError({"nom_produit": "Le nom du produit libre est obligatoire."})
+            if attrs.get("prix_unitaire") is None:
+                raise serializers.ValidationError({"prix_unitaire": "Le prix unitaire est obligatoire."})
+        return attrs
 
 
 class VenteSerializer(serializers.ModelSerializer):
-    client_nom = serializers.CharField(
-        source="client.nom_complet",
-        read_only=True,
-    )
-    client_telephone = serializers.CharField(
-        source="client.telephone",
-        read_only=True,
-    )
+    client_nom = serializers.SerializerMethodField()
+    client_telephone = serializers.SerializerMethodField()
+    client_adresse = serializers.SerializerMethodField()
+    client_compte_active = serializers.SerializerMethodField()
     statut_display = serializers.CharField(
         source="get_statut_display",
         read_only=True,
@@ -544,8 +553,12 @@ class VenteSerializer(serializers.ModelSerializer):
             "reference",
             "numero_facture",
             "client",
+            "type_client",
+            "source",
             "client_nom",
             "client_telephone",
+            "client_adresse",
+            "client_compte_active",
             "statut",
             "statut_display",
             "montant_total",
@@ -572,48 +585,56 @@ class VenteSerializer(serializers.ModelSerializer):
     def get_nombre_paiements(self, obj):
         return obj.paiements.count()
 
+    def get_client_nom(self, obj):
+        return obj.client_nom_affiche
+
+    def get_client_telephone(self, obj):
+        return obj.client_telephone_affiche
+
+    def get_client_adresse(self, obj):
+        return obj.client_adresse_affiche
+
+    def get_client_compte_active(self, obj):
+        return obj.client_compte_active
+
+
+class ClientOccasionnelSerializer(serializers.Serializer):
+    nom = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    prenom = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    telephone = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    adresse = serializers.CharField(required=False, allow_blank=True, max_length=255)
+
 
 class VenteCreationSerializer(serializers.Serializer):
-    client = serializers.PrimaryKeyRelatedField(queryset=Client.objects.all())
+    client = serializers.PrimaryKeyRelatedField(queryset=Client.objects.all(), required=False, allow_null=True)
+    client_occasionnel = ClientOccasionnelSerializer(required=False)
     lignes = LigneVenteCreationSerializer(many=True)
-    montant_paye = serializers.DecimalField(
-        max_digits=14,
-        decimal_places=2,
-        min_value=Decimal("0"),
-        required=False,
-        default=Decimal("0"),
-    )
-    mode_paiement = serializers.ChoiceField(
-        choices=Vente.ModePaiement.choices,
-        required=False,
-        default=Vente.ModePaiement.ESPECES,
-    )
-    cle_idempotence = serializers.CharField(
-        max_length=100,
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-    )
+    montant_paye = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0"))
+    mode_paiement = serializers.ChoiceField(choices=Vente.ModePaiement.choices, required=False, default=Vente.ModePaiement.ESPECES)
+    cle_idempotence = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
 
     def validate_client(self, value):
+        if value is None:
+            return value
         request = self.context["request"]
         fournisseur = request.user.fournisseur_profile
         if value.fournisseur_id != fournisseur.pk:
-            raise serializers.ValidationError(
-                "Ce client n'appartient pas à votre entreprise."
-            )
+            raise serializers.ValidationError("Ce client n'appartient pas a votre entreprise.")
         return value
+
+    def validate(self, attrs):
+        if not attrs.get("client") and not attrs.get("client_occasionnel"):
+            raise serializers.ValidationError("Selectionnez un client existant ou renseignez un client occasionnel.")
+        return attrs
 
     def validate_lignes(self, value):
         if not value:
-            raise serializers.ValidationError(
-                "Au moins une ligne est requise."
-            )
+            raise serializers.ValidationError("Au moins une ligne est requise.")
         return value
 
     def create(self, validated_data):
         request = self.context["request"]
-        return creer_vente(
+        return creer_facturation_rapide(
             fournisseur=request.user.fournisseur_profile,
             auteur=request.user,
             **validated_data,
@@ -920,3 +941,37 @@ class EntreeStockSerializer(serializers.Serializer):
         default="",
         max_length=255,
     )
+
+
+class ProduitTemporaireSerializer(serializers.ModelSerializer):
+    produit_officiel_nom = serializers.CharField(source="produit_officiel.nom", read_only=True)
+    statut_display = serializers.CharField(source="get_statut_display", read_only=True)
+
+    class Meta:
+        model = ProduitTemporaire
+        fields = [
+            "id","nom","description","prix_utilise","nombre_factures","statut","statut_display",
+            "produit_officiel","produit_officiel_nom","date_premiere_utilisation","date_derniere_utilisation","date_integration"
+        ]
+        read_only_fields = ["nombre_factures","statut","produit_officiel","date_premiere_utilisation","date_derniere_utilisation","date_integration"]
+
+
+class ProduitTemporaireIntegrationSerializer(serializers.Serializer):
+    nom = serializers.CharField(max_length=255)
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+    categorie = serializers.PrimaryKeyRelatedField(queryset=CategorieProduit.objects.all(), required=False, allow_null=True)
+    reference = serializers.CharField(required=False, allow_blank=True, default="")
+    prix_achat = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0"))
+    prix_vente = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"))
+    unite_base = serializers.CharField(required=False, allow_blank=True, default="unité")
+    seuil_alerte = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0"), required=False, default=Decimal("0"))
+    stock_initial = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0"), required=False, default=Decimal("0"))
+
+    def validate_categorie(self, value):
+        if value is None:
+            return value
+        request = self.context.get("request")
+        fournisseur = getattr(request.user, "fournisseur_profile", None) if request else None
+        if fournisseur and value.fournisseur_id != fournisseur.pk:
+            raise serializers.ValidationError("Cette catégorie n'appartient pas a votre entreprise.")
+        return value

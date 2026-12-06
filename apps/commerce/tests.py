@@ -272,7 +272,8 @@ class CommerceTests(APITestCase):
                 produit.refresh_from_db()
                 self.assertFalse(produit.image)
 
-    def test_vente_refusee_si_stock_insuffisant(self):
+    def test_facturation_rapide_ne_modifie_pas_le_stock(self):
+        """Une facturation rapide ne doit pas bloquer ni modifier le stock."""
         produit = self._creer_produit(stock="2.000")
         reponse = self._vendre(
             produit,
@@ -280,14 +281,11 @@ class CommerceTests(APITestCase):
             montant_paye="0.00",
             mode="CREDIT",
         )
-        self.assertEqual(
-            reponse.status_code,
-            status.HTTP_400_BAD_REQUEST,
-            reponse.data,
-        )
-        self.assertIn("Stock insuffisant", str(reponse.data))
+        self.assertEqual(reponse.status_code, status.HTTP_201_CREATED, reponse.data)
         produit_db = Produit.objects.get(pk=produit["id"])
         self.assertEqual(produit_db.stock_actuel, Decimal("2.000"))
+        vente = Vente.objects.get(pk=reponse.data["id"])
+        self.assertEqual(vente.source, Vente.Source.FACTURATION_RAPIDE)
 
     def test_paiement_complet(self):
         produit = self._creer_produit()
@@ -303,7 +301,8 @@ class CommerceTests(APITestCase):
         self.assertEqual(vente.paiements.count(), 1)
 
         produit_db = Produit.objects.get(pk=produit["id"])
-        self.assertEqual(produit_db.stock_actuel, Decimal("19.000"))
+        # Facturation rapide : aucun mouvement de stock
+        self.assertEqual(produit_db.stock_actuel, Decimal("20.000"))
 
         facture = Facture.objects.get(vente=vente)
         annee = timezone.localdate(vente.date_creation).year
@@ -520,7 +519,8 @@ class CommerceTests(APITestCase):
         self.assertEqual(premiere.data["id"], seconde.data["id"])
         self.assertEqual(Vente.objects.count(), 1)
         produit_db = Produit.objects.get(pk=produit["id"])
-        self.assertEqual(produit_db.stock_actuel, Decimal("19.000"))
+        # Facturation rapide : stock inchangé
+        self.assertEqual(produit_db.stock_actuel, Decimal("20.000"))
 
     def _creer_commande_achat(
         self,
@@ -685,7 +685,8 @@ class CommerceTests(APITestCase):
             mode="CREDIT",
         ).data
         produit_db = Produit.objects.get(pk=produit["id"])
-        self.assertEqual(produit_db.stock_actuel, Decimal("18.000"))
+        # Facturation rapide : stock inchangé
+        self.assertEqual(produit_db.stock_actuel, Decimal("20.000"))
 
         annulation = self.api_fournisseur.post(
             f"/api/commerce/ventes/{vente['id']}/annuler/",
@@ -700,6 +701,7 @@ class CommerceTests(APITestCase):
         produit_db.refresh_from_db()
         vente_db = Vente.objects.get(pk=vente["id"])
         dette = DetteCommerciale.objects.get(vente=vente_db)
+        # Aucune restauration car facturation rapide n'a pas décrémenté
         self.assertEqual(produit_db.stock_actuel, Decimal("20.000"))
         self.assertEqual(vente_db.statut, Vente.Statut.ANNULEE)
         self.assertEqual(dette.statut, DetteCommerciale.Statut.ANNULEE)
