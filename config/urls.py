@@ -26,6 +26,7 @@ urlpatterns = [
     path("api/paiements/", include("apps.abonnements.urls_paiements")),
     path("api/super-admin/", include("apps.superAdmin.urls")),
     path("api/commerce/", include("apps.commerce.urls")),
+    path("api/printing/", include("apps.printing.urls")),
 ]
 
 if settings.DEBUG:

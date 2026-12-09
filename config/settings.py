@@ -84,6 +84,7 @@ INSTALLED_APPS = [
     'apps.abonnements',
     'apps.superAdmin',
     'apps.commerce',
+    'apps.printing',
 ]
 AUTH_USER_MODEL = 'comptes.Utilisateur'
 
