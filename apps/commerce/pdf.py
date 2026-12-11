@@ -2,7 +2,7 @@ from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
@@ -26,18 +26,22 @@ def _texte(valeur):
     return "" if valeur is None else str(valeur)
 
 
-def generer_pdf_facture(facture):
-    """Construit le PDF d'une facture commerciale et retourne ses octets."""
+def generer_pdf_facture(facture, orientation="PORTRAIT"):
+    """Construit le PDF A4 d'une facture commerciale et retourne ses octets."""
     vente = facture.vente
     devise = facture.devise or "XOF"
+    normalized_orientation = str(orientation or "PORTRAIT").upper()
+    pagesize = landscape(A4) if normalized_orientation == "LANDSCAPE" else A4
+    margin = 18 * mm
+    content_width = pagesize[0] - (margin * 2)
     buffer = BytesIO()
     document = SimpleDocTemplate(
         buffer,
-        pagesize=A4,
-        leftMargin=18 * mm,
-        rightMargin=18 * mm,
-        topMargin=18 * mm,
-        bottomMargin=18 * mm,
+        pagesize=pagesize,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=margin,
+        bottomMargin=margin,
         title=f"Facture {facture.numero}",
         author=facture.nom_commerce,
     )
@@ -107,7 +111,7 @@ def generer_pdf_facture(facture):
                 ),
             ]
         ],
-        colWidths=[87 * mm, 87 * mm],
+        colWidths=[content_width / 2, content_width / 2],
     )
     entete.setStyle(
         TableStyle(
@@ -146,7 +150,10 @@ def generer_pdf_facture(facture):
 
     tableau = Table(
         donnees,
-        colWidths=[56 * mm, 20 * mm, 16 * mm, 28 * mm, 24 * mm, 30 * mm],
+        colWidths=[
+            content_width * ratio
+            for ratio in (56 / 174, 20 / 174, 16 / 174, 28 / 174, 24 / 174, 30 / 174)
+        ],
         repeatRows=1,
     )
     tableau.setStyle(
@@ -178,7 +185,7 @@ def generer_pdf_facture(facture):
             ["Reste à payer à l'émission", _montant(facture.reste_a_payer, devise)],
             ["Mode(s) de paiement", modes],
         ],
-        colWidths=[110 * mm, 64 * mm],
+        colWidths=[content_width * (110 / 174), content_width * (64 / 174)],
         hAlign="RIGHT",
     )
     totaux.setStyle(
@@ -205,7 +212,7 @@ def generer_pdf_facture(facture):
             ["Reste à payer", _montant(vente.reste_a_payer, devise)],
             ["Dernier mode de paiement", vente.get_mode_paiement_display()],
         ],
-        colWidths=[110 * mm, 64 * mm],
+        colWidths=[content_width * (110 / 174), content_width * (64 / 174)],
         hAlign="RIGHT",
     )
     situation.setStyle(

@@ -65,6 +65,11 @@ class PrintingSettings(models.Model):
         THERMAL_80 = "THERMAL_80", "Ticket 80 mm"
         THERMAL_58 = "THERMAL_58", "Ticket 58 mm"
 
+    class Orientation(models.TextChoices):
+        PORTRAIT = "PORTRAIT", "Portrait"
+        LANDSCAPE = "LANDSCAPE", "Paysage"
+
+
     fournisseur = models.OneToOneField(
         "fournisseurs.Fournisseur",
         on_delete=models.CASCADE,
@@ -79,6 +84,9 @@ class PrintingSettings(models.Model):
     )
     paper_format = models.CharField(
         max_length=20, choices=PaperFormat.choices, default=PaperFormat.THERMAL_80
+    )
+    orientation = models.CharField(
+        max_length=20, choices=Orientation.choices, default=Orientation.PORTRAIT
     )
     # Branding / document content
     company_name = models.CharField(max_length=255, blank=True, default="")

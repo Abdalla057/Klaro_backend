@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 from unittest import mock
 
@@ -6,6 +7,7 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import ValidationError
 
 from apps.commerce.models import Facture, Vente
+from apps.commerce.pdf import generer_pdf_facture
 from apps.fournisseurs.models import Fournisseur
 from apps.printing.escpos import render_invoice_receipt, render_test_ticket, validate_network_endpoint
 from apps.printing.models import PrintHistory, PrintJob, PrinterProfile
@@ -117,6 +119,30 @@ class PrinterProfileSerializerTests(SimpleTestCase):
         )
         self.assertFalse(serializer.is_valid())
         self.assertIn("connection_config", serializer.errors)
+
+    def test_connection_config_normalizes_orientation(self):
+        serializer = PrinterProfileSerializer(
+            data=printer_payload(
+                brand="HP",
+                model="LaserJet P1102",
+                capability="HTML",
+                paper_width_mm=210,
+                connection_config={"system_printer_name": "HP", "orientation": "landscape"},
+            )
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["connection_config"]["orientation"], "LANDSCAPE")
+        invalid = PrinterProfileSerializer(
+            data=printer_payload(
+                brand="HP",
+                model="LaserJet P1102",
+                capability="HTML",
+                paper_width_mm=210,
+                connection_config={"system_printer_name": "HP", "orientation": "DIAGONAL"},
+            )
+        )
+        self.assertFalse(invalid.is_valid())
+        self.assertIn("connection_config", invalid.errors)
 
     def test_hp_p1102_rejects_network(self):
         serializer = PrinterProfileSerializer(
@@ -328,6 +354,25 @@ class PrintJobServiceTests(TestCase):
         self.assertEqual(job.status, PrintJob.Status.FAILED)
         self.assertIn("connexion refusée", job.error_message)
         self.assertEqual(PrintHistory.objects.filter(job=job, status="FAILED").count(), 1)
+
+    def test_pdf_portrait_is_a4_and_not_rotated(self):
+        pdf = generer_pdf_facture(self.facture, orientation="PORTRAIT")
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf)
+        self.assertIsNotNone(match, "MediaBox A4 introuvable")
+        width, height = (float(value) for value in match.groups())
+        self.assertAlmostEqual(width, 595.28, places=1)
+        self.assertAlmostEqual(height, 841.89, places=1)
+        self.assertNotRegex(pdf, rb"/Rotate\s+90")
+
+    def test_pdf_landscape_is_really_horizontal(self):
+        pdf = generer_pdf_facture(self.facture, orientation="LANDSCAPE")
+        match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf)
+        self.assertIsNotNone(match, "MediaBox A4 paysage introuvable")
+        width, height = (float(value) for value in match.groups())
+        self.assertAlmostEqual(width, 841.89, places=1)
+        self.assertAlmostEqual(height, 595.28, places=1)
+        self.assertNotRegex(pdf, rb"/Rotate\s+90")
 
     def test_transmit_rejects_non_network_printer(self):
         usb_printer = PrinterProfile.objects.create(

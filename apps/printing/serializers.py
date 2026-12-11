@@ -108,6 +108,16 @@ class PrinterProfileSerializer(serializers.ModelSerializer):
                     {"connection_type": "Les HP LaserJet P1102/P1102w n'ont pas de Bluetooth."}
                 )
 
+        orientation = str(config.get("orientation") or "").upper()
+        if orientation:
+            if orientation not in {"PORTRAIT", "LANDSCAPE"}:
+                raise serializers.ValidationError(
+                    {"connection_config": "Orientation attendue : PORTRAIT ou LANDSCAPE."}
+                )
+            config = dict(config)
+            config["orientation"] = orientation
+            attrs["connection_config"] = config
+
         if connection_type == PrinterProfile.ConnectionType.NETWORK:
             host = config.get("host") or config.get("ip")
             try:
@@ -144,6 +154,7 @@ class PrintingSettingsSerializer(serializers.ModelSerializer):
             "default_printer",
             "default_printer_detail",
             "paper_format",
+            "orientation",
             "company_name",
             "company_address",
             "company_phone",

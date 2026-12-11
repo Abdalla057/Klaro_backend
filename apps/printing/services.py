@@ -218,6 +218,7 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
         "rendering": {
             "paper_format": settings_obj.paper_format,
             "paper_width_mm": _paper_width_for_format(settings_obj.paper_format),
+            "orientation": settings_obj.orientation,
             "margin_mm": settings_obj.margin_mm,
             "font_size": settings_obj.font_size,
             "line_spacing": float(settings_obj.line_spacing),
