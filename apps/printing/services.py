@@ -12,7 +12,18 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from apps.commerce.models import Facture
 
+from .escpos import (
+    probe_network_printer,
+    render_invoice_receipt,
+    render_test_ticket,
+    send_network_bytes,
+    validate_network_endpoint,
+)
 from .models import PrintHistory, PrintJob, PrinterProfile, PrintingSettings, PrintTemplate
+
+
+class PrintTransportError(Exception):
+    pass
 
 
 def get_or_create_settings(fournisseur):
@@ -63,6 +74,91 @@ def resolve_printer_for_settings(settings_obj: PrintingSettings, printer_id=None
         if printer:
             return printer
     return qs.order_by("-is_default", "id").first()
+
+
+def printer_family(printer: PrinterProfile | None) -> str:
+    if printer is None:
+        return "GENERIC"
+    label = f"{printer.brand or ''} {printer.model or ''}".strip().lower()
+    if "xprinter" in label or label.startswith("xp-") or " xp-" in label:
+        return "XPRINTER"
+    if "hp" in label or "laserjet" in label:
+        return "HP"
+    if printer.capability == PrinterProfile.Capability.ESC_POS:
+        return "XPRINTER"
+    return "GENERIC"
+
+
+def printer_transport(printer: PrinterProfile | None) -> str:
+    if printer is None:
+        return "BROWSER_DIALOG"
+    if (
+        printer.connection_type == PrinterProfile.ConnectionType.NETWORK
+        and printer.capability == PrinterProfile.Capability.ESC_POS
+    ):
+        return "NETWORK_ESC_POS"
+    if printer.connection_type == PrinterProfile.ConnectionType.PDF:
+        return "PDF"
+    return "BROWSER_DIALOG"
+
+
+def printer_supports_network_escpos(printer: PrinterProfile | None) -> bool:
+    return printer_transport(printer) == "NETWORK_ESC_POS"
+
+
+def test_printer_connection(printer: PrinterProfile) -> dict:
+    transport = printer_transport(printer)
+    if transport != "NETWORK_ESC_POS":
+        return {
+            "ok": False,
+            "supported": False,
+            "transport": transport,
+            "message": (
+                "La vérification à distance n'est disponible que pour une Xprinter réseau "
+                "en ESC/POS. Pour USB/Bluetooth, utilisez la boîte de dialogue d'impression du poste."
+            ),
+        }
+    try:
+        result = probe_network_printer(printer)
+    except (ValueError, OSError) as exc:
+        return {
+            "ok": False,
+            "supported": True,
+            "transport": transport,
+            "message": str(exc) or "Imprimante réseau injoignable.",
+        }
+    printer.last_seen_at = timezone.now()
+    printer.save(update_fields=["last_seen_at", "updated_at"])
+    return {
+        "ok": True,
+        "supported": True,
+        "transport": transport,
+        "host": result["host"],
+        "port": result["port"],
+        "latency_ms": result["latency_ms"],
+        "message": "Imprimante réseau joignable.",
+    }
+
+
+def send_printer_test_ticket(printer: PrinterProfile) -> dict:
+    if not printer_supports_network_escpos(printer):
+        raise ValidationError(
+            {"printer": "Le test ESC/POS à distance nécessite une imprimante réseau ESC/POS."}
+        )
+    width = printer.paper_width_mm if printer.paper_width_mm in (58, 80) else 80
+    cut = bool((printer.connection_config or {}).get("cut", True))
+    try:
+        result = send_network_bytes(printer, render_test_ticket(width, cut=cut))
+    except (ValueError, OSError) as exc:
+        raise PrintTransportError(str(exc) or "Envoi du ticket de test impossible.") from exc
+    printer.last_seen_at = timezone.now()
+    printer.save(update_fields=["last_seen_at", "updated_at"])
+    return {
+        "ok": True,
+        "transport": "NETWORK_ESC_POS",
+        "message": "Ticket de test ESC/POS envoyé à l'imprimante.",
+        **result,
+    }
 
 
 def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings):
@@ -191,6 +287,56 @@ def create_print_job(*, fournisseur, user, data):
         details={"document_number": facture.numero},
     )
     return job, True
+
+
+def transmit_print_job(*, job: PrintJob, user) -> PrintJob:
+    if job.status in (PrintJob.Status.PRINTED_CONFIRMED, PrintJob.Status.CANCELLED):
+        raise ValidationError({"job": "Ce job ne peut plus être transmis."})
+    if job.status == PrintJob.Status.SENT:
+        raise ValidationError({"job": "Ce job a déjà été transmis."})
+    printer = job.printer
+    if printer is None or not printer_supports_network_escpos(printer):
+        raise ValidationError(
+            {"job": "La transmission serveur nécessite une imprimante réseau ESC/POS."}
+        )
+    payload = job.payload_snapshot or {}
+    width = printer.paper_width_mm
+    if width not in (58, 80):
+        width = int((payload.get("rendering") or {}).get("paper_width_mm") or 80)
+    if width not in (58, 80):
+        raise PrintTransportError("Largeur papier thermique invalide (58 ou 80 mm attendu).")
+    cut = bool((printer.connection_config or {}).get("cut", True))
+    data = render_invoice_receipt(
+        payload,
+        paper_width=width,
+        cut=cut,
+        copies=job.copies,
+    )
+    try:
+        result = send_network_bytes(printer, data)
+        job = update_print_job_status(
+            job=job,
+            status=PrintJob.Status.SENT,
+            user=user,
+            message=(
+                f"Transmis en ESC/POS à {result['host']}:{result['port']} "
+                f"({result['bytes']} octets)."
+            ),
+            details={"transport": "NETWORK_ESC_POS", **result},
+        )
+    except (ValueError, OSError) as exc:
+        message = str(exc) or "Transmission réseau impossible."
+        update_print_job_status(
+            job=job,
+            status=PrintJob.Status.FAILED,
+            user=user,
+            message=message,
+            details={"transport": "NETWORK_ESC_POS"},
+        )
+        raise PrintTransportError(message) from exc
+    printer.last_seen_at = timezone.now()
+    printer.save(update_fields=["last_seen_at", "updated_at"])
+    return job
 
 
 ALLOWED_TRANSITIONS = {

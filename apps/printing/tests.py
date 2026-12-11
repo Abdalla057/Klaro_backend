@@ -1,0 +1,353 @@
+from decimal import Decimal
+from unittest import mock
+
+from django.contrib.auth import get_user_model
+from django.test import SimpleTestCase, TestCase
+from rest_framework.exceptions import ValidationError
+
+from apps.commerce.models import Facture, Vente
+from apps.fournisseurs.models import Fournisseur
+from apps.printing.escpos import render_invoice_receipt, render_test_ticket, validate_network_endpoint
+from apps.printing.models import PrintHistory, PrintJob, PrinterProfile
+from apps.printing.serializers import PrinterProfileSerializer
+from apps.printing.services import (
+    PrintTransportError,
+    create_print_job,
+    printer_family,
+    printer_supports_network_escpos,
+    transmit_print_job,
+)
+
+
+def printer_payload(**overrides):
+    payload = {
+        "name": "Caisse test",
+        "brand": "Xprinter",
+        "model": "XP-80",
+        "connection_type": "USB",
+        "capability": "ESC_POS",
+        "paper_width_mm": 80,
+        "connection_config": {},
+    }
+    payload.update(overrides)
+    return payload
+
+
+class EscPosTests(SimpleTestCase):
+    def test_test_ticket_contains_cp858_and_cut_when_requested(self):
+        data = render_test_ticket(80, cut=True)
+        self.assertTrue(data.startswith(b"\x1b@"))
+        self.assertIn(b"\x1bt\x13", data)
+        self.assertIn(b"\x1dVB\x00", data)
+        self.assertGreater(len(data), 300)
+
+    def test_receipt_wraps_and_encodes_french_characters(self):
+        payload = {
+            "number": "FAC-001",
+            "issued_at": "2026-01-01T10:00:00",
+            "currency": "XOF",
+            "seller": {"name": "Épicerie Aïssata", "phone": "000000000"},
+            "customer": {"name": "Awa Traoré"},
+            "lines": [
+                {
+                    "name": "Produit très long avec accents éàçù",
+                    "description": "Ligne de contrôle",
+                    "quantity": "2",
+                    "unit_price": "1500",
+                    "discount": "0",
+                    "total": "3000",
+                }
+            ],
+            "totals": {"total": "3000", "paid": "1000", "remaining": "2000", "status": "Partielle"},
+            "meta": {"sale_reference": "V-001"},
+            "rendering": {"footer_text": "Merci à très bientôt"},
+        }
+        data = render_invoice_receipt(payload, paper_width=58, cut=False, copies=1)
+        self.assertIn(b"\x1b@", data)
+        self.assertIn(b"\x1bt\x13", data)
+        self.assertIn(b"FAC-001", data)
+        self.assertNotIn(b"\x1dVB\x00", data)
+
+    def test_network_endpoint_rejects_public_loopback_and_invalid_port(self):
+        self.assertEqual(validate_network_endpoint("192.168.1.50", 9100), ("192.168.1.50", 9100))
+        self.assertEqual(validate_network_endpoint("10.0.0.2", 9101), ("10.0.0.2", 9101))
+        for host in ("8.8.8.8", "127.0.0.1", "0.0.0.0", "224.0.0.1", "not-an-ip", ""):
+            with self.assertRaises(ValueError):
+                validate_network_endpoint(host, 9100)
+        with self.assertRaises(ValueError):
+            validate_network_endpoint("192.168.1.50", 0)
+        with self.assertRaises(ValueError):
+            validate_network_endpoint("192.168.1.50", 70000)
+
+
+class PrinterProfileSerializerTests(SimpleTestCase):
+    def test_xprinter_usb_is_valid_and_gets_system_printer_name(self):
+        serializer = PrinterProfileSerializer(data=printer_payload())
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["connection_config"]["system_printer_name"], "Caisse test")
+
+    def test_xprinter_escpos_requires_58_or_80(self):
+        serializer = PrinterProfileSerializer(data=printer_payload(paper_width_mm=210))
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("paper_width_mm", serializer.errors)
+
+    def test_xprinter_network_requires_private_ip(self):
+        serializer = PrinterProfileSerializer(
+            data=printer_payload(
+                connection_type="NETWORK",
+                connection_config={"host": "8.8.8.8", "port": 9100},
+            )
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("connection_config", serializer.errors)
+
+    def test_xprinter_network_is_remotely_testable(self):
+        serializer = PrinterProfileSerializer(
+            data=printer_payload(
+                connection_type="NETWORK",
+                connection_config={"host": "192.168.1.50", "port": 9100, "cut": True},
+            )
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["connection_config"]["host"], "192.168.1.50")
+
+    def test_connection_config_rejects_secrets(self):
+        serializer = PrinterProfileSerializer(
+            data=printer_payload(connection_config={"system_printer_name": "XP-80", "token": "secret"})
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("connection_config", serializer.errors)
+
+    def test_hp_p1102_rejects_network(self):
+        serializer = PrinterProfileSerializer(
+            data=printer_payload(
+                brand="HP",
+                model="LaserJet P1102",
+                capability="HTML",
+                paper_width_mm=210,
+                connection_type="NETWORK",
+                connection_config={"host": "192.168.1.50", "port": 9100},
+            )
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("connection_type", serializer.errors)
+
+    def test_hp_p1102w_accepts_network(self):
+        serializer = PrinterProfileSerializer(
+            data=printer_payload(
+                brand="HP",
+                model="LaserJet P1102w",
+                capability="HTML",
+                paper_width_mm=210,
+                connection_type="NETWORK",
+                connection_config={"host": "192.168.1.50", "port": 9100},
+            )
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_hp_rejects_escpos_and_bluetooth(self):
+        escpos = PrinterProfileSerializer(
+            data=printer_payload(
+                brand="HP",
+                model="LaserJet P1102",
+                capability="ESC_POS",
+                paper_width_mm=58,
+                connection_type="USB",
+            )
+        )
+        self.assertFalse(escpos.is_valid())
+        self.assertIn("capability", escpos.errors)
+        bluetooth = PrinterProfileSerializer(
+            data=printer_payload(
+                brand="HP",
+                model="LaserJet P1102w",
+                capability="HTML",
+                paper_width_mm=210,
+                connection_type="BLUETOOTH",
+                connection_config={"system_printer_name": "HP"},
+            )
+        )
+        self.assertFalse(bluetooth.is_valid())
+        self.assertIn("connection_type", bluetooth.errors)
+
+    def test_xprinter_bluetooth_requires_reference(self):
+        missing = PrinterProfileSerializer(data=printer_payload(connection_type="BLUETOOTH"))
+        self.assertFalse(missing.is_valid())
+        self.assertIn("connection_config", missing.errors)
+        valid = PrinterProfileSerializer(
+            data=printer_payload(
+                connection_type="BLUETOOTH",
+                connection_config={"bluetooth_address": "00:11:22:33:44:55"},
+            )
+        )
+        self.assertTrue(valid.is_valid(), valid.errors)
+
+    def test_family_and_transport_helpers(self):
+        printer = PrinterProfile(
+            brand="HP",
+            model="LaserJet P1102",
+            connection_type="NETWORK",
+            capability="HTML",
+            paper_width_mm=210,
+        )
+        self.assertEqual(printer_family(printer), "HP")
+        self.assertFalse(printer_supports_network_escpos(printer))
+        xprinter = PrinterProfile(
+            brand="Xprinter",
+            model="XP-80",
+            connection_type="NETWORK",
+            capability="ESC_POS",
+            paper_width_mm=80,
+        )
+        self.assertEqual(printer_family(xprinter), "XPRINTER")
+        self.assertTrue(printer_supports_network_escpos(xprinter))
+
+
+class PrintJobServiceTests(TestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            telephone="+221770000001",
+            password="test-pass",
+            role="fournisseur",
+        )
+        self.fournisseur = Fournisseur.objects.create(
+            utilisateur=self.user,
+            nom_entreprise="Boutique Test",
+            adresse="Dakar",
+            telephone="+221770000001",
+        )
+        self.vente = Vente.objects.create(
+            fournisseur=self.fournisseur,
+            montant_total=Decimal("2500"),
+            montant_paye=Decimal("1000"),
+            reste_a_payer=Decimal("1500"),
+        )
+        self.facture = Facture.objects.create(
+            vente=self.vente,
+            numero="FAC-TEST-001",
+            nom_commerce="Boutique Test",
+            fournisseur_adresse="Dakar",
+            fournisseur_telephone="+221770000001",
+            client_nom="Awa Traoré",
+            montant_total=Decimal("2500"),
+            montant_paye=Decimal("1000"),
+            reste_a_payer=Decimal("1500"),
+            lignes=[
+                {
+                    "nom_produit": "Riz 5 kg",
+                    "description": "Sac",
+                    "unite_nom": "pcs",
+                    "quantite": "2",
+                    "prix_unitaire": "1250",
+                    "remise": "0",
+                    "sous_total": "2500",
+                }
+            ],
+        )
+        self.printer = PrinterProfile.objects.create(
+            fournisseur=self.fournisseur,
+            name="Xprinter réseau",
+            brand="Xprinter",
+            model="XP-80",
+            connection_type="NETWORK",
+            capability="ESC_POS",
+            paper_width_mm=80,
+            connection_config={"host": "192.168.1.50", "port": 9100, "cut": True},
+        )
+
+    def _create_job(self, client_request_id="req-1"):
+        job, _ = create_print_job(
+            fournisseur=self.fournisseur,
+            user=self.user,
+            data={
+                "document_type": "INVOICE",
+                "document_id": self.facture.id,
+                "printer": self.printer.id,
+                "copies": 1,
+                "client_request_id": client_request_id,
+            },
+        )
+        return job
+
+    def test_create_job_is_idempotent_and_does_not_modify_financials(self):
+        job1, created1 = create_print_job(
+            fournisseur=self.fournisseur,
+            user=self.user,
+            data={
+                "document_type": "INVOICE",
+                "document_id": self.facture.id,
+                "printer": self.printer.id,
+                "client_request_id": "req-idem",
+            },
+        )
+        job2, created2 = create_print_job(
+            fournisseur=self.fournisseur,
+            user=self.user,
+            data={
+                "document_type": "INVOICE",
+                "document_id": self.facture.id,
+                "printer": self.printer.id,
+                "client_request_id": "req-idem",
+            },
+        )
+        self.assertTrue(created1)
+        self.assertFalse(created2)
+        self.assertEqual(job1.id, job2.id)
+        self.assertEqual(PrintJob.objects.count(), 1)
+        self.vente.refresh_from_db()
+        self.assertEqual(self.vente.montant_total, Decimal("2500"))
+        self.assertEqual(self.vente.montant_paye, Decimal("1000"))
+        self.assertEqual(self.vente.reste_a_payer, Decimal("1500"))
+
+    @mock.patch("apps.printing.services.send_network_bytes")
+    def test_transmit_marks_sent_and_updates_last_seen(self, send_mock):
+        send_mock.return_value = {
+            "host": "192.168.1.50",
+            "port": 9100,
+            "bytes": 512,
+            "latency_ms": 12.5,
+        }
+        job = self._create_job()
+        result = transmit_print_job(job=job, user=self.user)
+        self.assertEqual(result.status, PrintJob.Status.SENT)
+        self.assertIsNotNone(result.acknowledged_at)
+        self.assertEqual(PrintHistory.objects.filter(job=job, status="SENT").count(), 1)
+        self.printer.refresh_from_db()
+        self.assertIsNotNone(self.printer.last_seen_at)
+        send_mock.assert_called_once()
+        sent_bytes = send_mock.call_args.args[1]
+        self.assertIn(b"\x1bt\x13", sent_bytes)
+
+    @mock.patch("apps.printing.services.send_network_bytes", side_effect=OSError("connexion refusée"))
+    def test_transmit_failure_marks_failed_and_raises(self, _send_mock):
+        job = self._create_job()
+        with self.assertRaises(PrintTransportError):
+            transmit_print_job(job=job, user=self.user)
+        job.refresh_from_db()
+        self.assertEqual(job.status, PrintJob.Status.FAILED)
+        self.assertIn("connexion refusée", job.error_message)
+        self.assertEqual(PrintHistory.objects.filter(job=job, status="FAILED").count(), 1)
+
+    def test_transmit_rejects_non_network_printer(self):
+        usb_printer = PrinterProfile.objects.create(
+            fournisseur=self.fournisseur,
+            name="Xprinter USB",
+            brand="Xprinter",
+            model="XP-58",
+            connection_type="USB",
+            capability="ESC_POS",
+            paper_width_mm=58,
+            connection_config={"system_printer_name": "XP-58"},
+        )
+        job = PrintJob.objects.create(
+            fournisseur=self.fournisseur,
+            printer=usb_printer,
+            document_type=PrintJob.DocumentType.INVOICE,
+            document_id=self.facture.id,
+            document_number=self.facture.numero,
+            status=PrintJob.Status.PENDING,
+            payload_snapshot={},
+        )
+        with self.assertRaises(ValidationError):
+            transmit_print_job(job=job, user=self.user)

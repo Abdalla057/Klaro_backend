@@ -21,10 +21,16 @@ from .serializers import (
     PrintTemplateSerializer,
 )
 from .services import (
+    PrintTransportError,
     create_print_job,
     get_invoice_for_fournisseur,
     get_or_create_settings,
+    printer_family,
+    printer_transport,
+    send_printer_test_ticket,
     serialize_invoice_for_print,
+    test_printer_connection,
+    transmit_print_job,
     update_print_job_status,
 )
 
@@ -114,6 +120,20 @@ class PrinterProfileViewSet(viewsets.ModelViewSet):
         printer.last_seen_at = timezone.now()
         printer.save(update_fields=["last_seen_at", "updated_at"])
         return Response(self.get_serializer(printer).data)
+
+    @action(detail=True, methods=["post"], url_path="test-connection")
+    def test_connection(self, request, pk=None):
+        printer = self.get_object()
+        return Response(test_printer_connection(printer))
+
+    @action(detail=True, methods=["post"], url_path="test-print")
+    def test_print(self, request, pk=None):
+        printer = self.get_object()
+        try:
+            result = send_printer_test_ticket(printer)
+        except PrintTransportError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(result)
 
 
 class PrintingSettingsView(APIView):
@@ -205,6 +225,15 @@ class PrintJobViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Ret
             message=serializer.validated_data.get("message", ""),
             details=serializer.validated_data.get("details", {}),
         )
+        return Response(PrintJobSerializer(job, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"], url_path="transmit")
+    def transmit(self, request, pk=None):
+        job = self.get_object()
+        try:
+            job = transmit_print_job(job=job, user=request.user)
+        except PrintTransportError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         return Response(PrintJobSerializer(job, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["post"], url_path="retry")

@@ -1,9 +1,15 @@
 ﻿from rest_framework import serializers
 
+from .escpos import validate_network_endpoint
 from .models import PrintHistory, PrintJob, PrinterProfile, PrintingSettings, PrintTemplate
+from .services import printer_family, printer_transport
 
 
 class PrinterProfileSerializer(serializers.ModelSerializer):
+    family = serializers.SerializerMethodField()
+    transport = serializers.SerializerMethodField()
+    can_test_remotely = serializers.SerializerMethodField()
+
     class Meta:
         model = PrinterProfile
         fields = [
@@ -17,21 +23,114 @@ class PrinterProfileSerializer(serializers.ModelSerializer):
             "is_default",
             "status",
             "connection_config",
+            "family",
+            "transport",
+            "can_test_remotely",
             "last_seen_at",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "last_seen_at", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "family",
+            "transport",
+            "can_test_remotely",
+            "last_seen_at",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_family(self, obj):
+        return printer_family(obj)
+
+    def get_transport(self, obj):
+        return printer_transport(obj)
+
+    def get_can_test_remotely(self, obj):
+        return printer_transport(obj) == "NETWORK_ESC_POS"
 
     def validate_connection_config(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("Doit être un objet.")
-        # Guardrail: never store secrets.
         forbidden = {"password", "secret", "token", "api_key", "private_key"}
         lowered = {str(k).lower() for k in value.keys()}
         if lowered & forbidden:
             raise serializers.ValidationError("Ce champ ne doit pas contenir de secret.")
         return value
+
+    def validate(self, attrs):
+        instance = self.instance
+
+        def value(field, default=None):
+            if field in attrs:
+                return attrs.get(field)
+            return getattr(instance, field, default)
+
+        name = (value("name") or "").strip()
+        if not name:
+            raise serializers.ValidationError({"name": "Le nom de l'imprimante est requis."})
+
+        brand = (value("brand") or "").strip()
+        model = (value("model") or "").strip()
+        capability = value("capability")
+        connection_type = value("connection_type")
+        width = int(value("paper_width_mm") or 0)
+        config = value("connection_config") or {}
+        label = f"{brand} {model}".strip().lower()
+        family = "XPRINTER" if ("xprinter" in label or label.startswith("xp-") or " xp-" in label) else (
+            "HP" if ("hp" in label or "laserjet" in label) else "GENERIC"
+        )
+
+        if capability == PrinterProfile.Capability.ESC_POS and width not in (58, 80):
+            raise serializers.ValidationError(
+                {"paper_width_mm": "ESC/POS Xprinter accepte uniquement 58 mm ou 80 mm."}
+            )
+        if family == "XPRINTER" and width not in (58, 80):
+            raise serializers.ValidationError(
+                {"paper_width_mm": "Une Xprinter utilise un rouleau 58 mm ou 80 mm."}
+            )
+        if family == "HP":
+            if capability in (PrinterProfile.Capability.ESC_POS, PrinterProfile.Capability.IMAGE_RASTER):
+                raise serializers.ValidationError(
+                    {"capability": "Une HP LaserJet utilise HTML ou PDF, pas ESC/POS."}
+                )
+            if width not in (148, 210):
+                raise serializers.ValidationError(
+                    {"paper_width_mm": "Une HP LaserJet P1102/P1102w utilise A4 (210) ou A5 (148)."}
+                )
+            p1102_only = "p1102" in label and "p1102w" not in label
+            if p1102_only and connection_type == PrinterProfile.ConnectionType.NETWORK:
+                raise serializers.ValidationError(
+                    {"connection_type": "La HP P1102 sans 'w' n'a pas de Wi-Fi intégré. Utilisez USB."}
+                )
+            if connection_type == PrinterProfile.ConnectionType.BLUETOOTH:
+                raise serializers.ValidationError(
+                    {"connection_type": "Les HP LaserJet P1102/P1102w n'ont pas de Bluetooth."}
+                )
+
+        if connection_type == PrinterProfile.ConnectionType.NETWORK:
+            host = config.get("host") or config.get("ip")
+            try:
+                validate_network_endpoint(host, config.get("port", 9100))
+            except ValueError as exc:
+                raise serializers.ValidationError({"connection_config": str(exc)}) from exc
+
+        if connection_type == PrinterProfile.ConnectionType.BLUETOOTH and family == "XPRINTER":
+            if not (config.get("bluetooth_address") or config.get("system_printer_name")):
+                raise serializers.ValidationError(
+                    {"connection_config": "Renseignez l'adresse Bluetooth ou le nom de l'imprimante système."}
+                )
+
+        if connection_type in (
+            PrinterProfile.ConnectionType.USB,
+            PrinterProfile.ConnectionType.BROWSER,
+            PrinterProfile.ConnectionType.BLUETOOTH,
+        ) and not config.get("system_printer_name"):
+            config = dict(config)
+            config.setdefault("system_printer_name", name)
+            attrs["connection_config"] = config
+
+        return attrs
 
 
 class PrintingSettingsSerializer(serializers.ModelSerializer):
@@ -95,6 +194,8 @@ class PrintHistorySerializer(serializers.ModelSerializer):
 
 class PrintJobSerializer(serializers.ModelSerializer):
     printer_name = serializers.CharField(source="printer.name", read_only=True)
+    printer_family = serializers.SerializerMethodField()
+    transport = serializers.SerializerMethodField()
     requested_by_name = serializers.CharField(source="requested_by.get_full_name", read_only=True)
 
     class Meta:
@@ -103,6 +204,8 @@ class PrintJobSerializer(serializers.ModelSerializer):
             "id",
             "printer",
             "printer_name",
+            "printer_family",
+            "transport",
             "document_type",
             "document_id",
             "document_number",
@@ -120,6 +223,12 @@ class PrintJobSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+    def get_printer_family(self, obj):
+        return printer_family(obj.printer)
+
+    def get_transport(self, obj):
+        return printer_transport(obj.printer)
 
 
 class PrintJobCreateSerializer(serializers.Serializer):
