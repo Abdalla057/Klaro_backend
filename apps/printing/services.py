@@ -5,8 +5,6 @@ et produit un payload d'impression + un suivi de jobs.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
-
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -183,25 +181,6 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
     payments = facture.modes_paiement or []
     if isinstance(payments, dict):
         payments = list(payments.values())
-
-    def _decimal(value):
-        try:
-            return Decimal(str(value if value is not None else 0))
-        except (InvalidOperation, TypeError, ValueError):
-            return Decimal(0)
-
-    article_total = sum(
-        (_decimal(ligne.get("quantite")) for ligne in (facture.lignes or [])),
-        Decimal(0),
-    )
-    article_count = (
-        str(int(article_total))
-        if article_total == article_total.to_integral_value()
-        else format(article_total.normalize(), "f")
-    )
-    client_id = vente.client_id
-    account_number = f"CL-{client_id:06d}" if client_id else ""
-
     return {
         "document_type": "INVOICE",
         "document_id": facture.id,
@@ -210,12 +189,9 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
         "currency": facture.devise or "XOF",
         "seller": {
             "name": settings_obj.company_name or facture.nom_commerce or fournisseur.nom_entreprise,
-            "activity": settings_obj.company_activity or "",
             "address": settings_obj.company_address or facture.fournisseur_adresse or fournisseur.adresse or "",
             "phone": settings_obj.company_phone or facture.fournisseur_telephone or fournisseur.telephone or "",
             "email": settings_obj.company_email or "",
-            "rc": settings_obj.company_rc or "",
-            "ninea": settings_obj.company_ninea or "",
             "tax_id": settings_obj.tax_id or "",
             "logo_url": settings_obj.logo.url if settings_obj.show_logo and settings_obj.logo else None,
         },
@@ -223,7 +199,6 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
             "name": facture.client_nom or vente.client_nom_affiche,
             "phone": facture.client_telephone or vente.client_telephone_affiche or "",
             "address": facture.client_adresse or vente.client_adresse_affiche or "",
-            "account_number": account_number,
         },
         "lines": lignes,
         "totals": {
@@ -232,7 +207,6 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
             "paid_at_issue": str(facture.montant_paye),
             "remaining": str(vente.reste_a_payer),
             "remaining_at_issue": str(facture.reste_a_payer),
-            "article_count": article_count,
             "status": vente.get_statut_display(),
             "payment_modes": payments,
         },
@@ -244,11 +218,10 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
         "rendering": {
             "paper_format": settings_obj.paper_format,
             "paper_width_mm": _paper_width_for_format(settings_obj.paper_format),
-            # Le modèle A4 KLARO est un document portrait 210 x 297 mm : en-tête
-            # et pied de page sur la largeur de 210 mm, articles sur la hauteur
-            # de 297 mm. A5 conserve l'orientation explicitement choisie.
+            # Le modèle A4 KLARO est toujours rendu en 297 x 210 mm : l'axe de
+            # 210 mm porte l'en-tête/pied de page et les articles occupent 297 mm.
             "orientation": (
-                PrintingSettings.Orientation.PORTRAIT
+                PrintingSettings.Orientation.LANDSCAPE
                 if settings_obj.paper_format == PrintingSettings.PaperFormat.A4
                 else settings_obj.orientation
             ),

@@ -374,13 +374,13 @@ class PrintJobServiceTests(TestCase):
         self.assertEqual(_safe_margin_mm(30), 16)
         self.assertEqual(_safe_margin_mm(None), 10)
 
-    def test_pdf_defaults_to_a4_portrait(self):
+    def test_pdf_defaults_to_a4_landscape(self):
         pdf = generer_pdf_facture(self.facture)
         match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf)
         self.assertIsNotNone(match, "MediaBox A4 introuvable")
         width, height = (float(value) for value in match.groups())
-        self.assertAlmostEqual(width, 595.28, places=1)
-        self.assertAlmostEqual(height, 841.89, places=1)
+        self.assertAlmostEqual(width, 841.89, places=1)
+        self.assertAlmostEqual(height, 595.28, places=1)
         self.assertNotRegex(pdf, rb"/Rotate\s+90")
 
     def test_pdf_landscape_is_really_horizontal(self):

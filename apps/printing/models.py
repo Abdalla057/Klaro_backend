@@ -90,18 +90,9 @@ class PrintingSettings(models.Model):
     )
     # Branding / document content
     company_name = models.CharField(max_length=255, blank=True, default="")
-    company_activity = models.CharField(
-        max_length=255, blank=True, default="", help_text="Activité commerciale affichée sur la facture."
-    )
     company_address = models.CharField(max_length=255, blank=True, default="")
     company_phone = models.CharField(max_length=30, blank=True, default="")
     company_email = models.EmailField(blank=True, default="")
-    company_rc = models.CharField(
-        max_length=80, blank=True, default="", help_text="Registre de commerce (RC)."
-    )
-    company_ninea = models.CharField(
-        max_length=80, blank=True, default="", help_text="Numéro NINEA."
-    )
     tax_id = models.CharField(max_length=80, blank=True, default="")
     logo = models.ImageField(upload_to="printing/logos/", blank=True, null=True)
     footer_text = models.CharField(max_length=255, blank=True, default="Merci pour votre confiance.")
