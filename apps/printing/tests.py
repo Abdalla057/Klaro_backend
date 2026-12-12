@@ -7,7 +7,7 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import ValidationError
 
 from apps.commerce.models import Facture, Vente
-from apps.commerce.pdf import generer_pdf_facture
+from apps.commerce.pdf import _safe_margin_mm, generer_pdf_facture
 from apps.fournisseurs.models import Fournisseur
 from apps.printing.escpos import render_invoice_receipt, render_test_ticket, validate_network_endpoint
 from apps.printing.models import PrintHistory, PrintJob, PrinterProfile
@@ -364,6 +364,15 @@ class PrintJobServiceTests(TestCase):
         self.assertAlmostEqual(width, 595.28, places=1)
         self.assertAlmostEqual(height, 841.89, places=1)
         self.assertNotRegex(pdf, rb"/Rotate\s+90")
+
+    def test_pdf_safe_margin_matches_html_formula(self):
+        # Même formule que standardLayout (invoiceTemplate.ts) : marge configurée
+        # + 6 mm de sécurité, bornée entre 8 et 16 mm.
+        self.assertEqual(_safe_margin_mm(4), 10)
+        self.assertEqual(_safe_margin_mm(12), 16)
+        self.assertEqual(_safe_margin_mm(0), 10)
+        self.assertEqual(_safe_margin_mm(30), 16)
+        self.assertEqual(_safe_margin_mm(None), 10)
 
     def test_pdf_defaults_to_a4_landscape(self):
         pdf = generer_pdf_facture(self.facture)

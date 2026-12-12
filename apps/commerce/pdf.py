@@ -27,6 +27,20 @@ def _texte(valeur):
     return "" if valeur is None else str(valeur)
 
 
+# Marge de sécurité intrinsèque identique au rendu HTML (invoiceTemplate.ts).
+A4_SAFETY_MM = 6
+
+
+def _safe_margin_mm(margin_mm):
+    try:
+        configured = float(margin_mm)
+    except (TypeError, ValueError):
+        configured = 4.0
+    if configured <= 0:
+        configured = 4.0
+    return min(16.0, max(8.0, configured + A4_SAFETY_MM))
+
+
 def _draw_page_chrome(canvas, doc, *, document_number, footer_text, title):
     """En-tête courant (pages 2+) et pied de page sur chaque page.
 
@@ -54,19 +68,24 @@ def _draw_page_chrome(canvas, doc, *, document_number, footer_text, title):
     canvas.restoreState()
 
 
-def generer_pdf_facture(facture, orientation="LANDSCAPE"):
+def generer_pdf_facture(facture, orientation="LANDSCAPE", margin_mm=4):
     """Construit le PDF A4 d'une facture commerciale et retourne ses octets.
 
     Le modèle documentaire A4 de KLARO utilise une page de 297 x 210 mm :
     l'axe de 210 mm porte l'en-tête (haut) et le pied de page (bas), tandis que
     les articles se répartissent sur toute la longueur de 297 mm. Le paramètre
     ``orientation`` reste accepté pour compatibilité (A5/portrait explicite).
+
+    ``margin_mm`` provient des réglages d'impression : la marge effective est
+    calculée avec la même formule que le rendu HTML (marge configurée + 6 mm de
+    sécurité, bornée entre 8 et 16 mm) afin que le PDF et l'impression physique
+    partagent exactement les mêmes dimensions et marges.
     """
     vente = facture.vente
     devise = facture.devise or "XOF"
     normalized = str(orientation or "LANDSCAPE").upper()
     pagesize = A4 if normalized == "PORTRAIT" else landscape(A4)
-    margin = 15 * mm
+    margin = _safe_margin_mm(margin_mm) * mm
     content_width = pagesize[0] - (margin * 2)
     buffer = BytesIO()
     document = SimpleDocTemplate(

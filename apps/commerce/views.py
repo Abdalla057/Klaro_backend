@@ -585,7 +585,23 @@ class FactureViewSet(viewsets.ReadOnlyModelViewSet):
         orientation = (request.query_params.get("orientation") or "LANDSCAPE").upper()
         if orientation not in {"PORTRAIT", "LANDSCAPE"}:
             raise ValidationError({"orientation": "Valeur attendue : PORTRAIT ou LANDSCAPE."})
-        contenu = generer_pdf_facture(facture, orientation=orientation)
+        raw_margin = request.query_params.get("margin")
+        if raw_margin is None:
+            # Aligner le PDF sur la marge configurée pour l'impression physique.
+            from apps.printing.models import PrintingSettings
+
+            printing_settings = PrintingSettings.objects.filter(
+                fournisseur=facture.vente.fournisseur
+            ).first()
+            margin_mm = printing_settings.margin_mm if printing_settings else 4
+        else:
+            try:
+                margin_mm = int(raw_margin)
+            except (TypeError, ValueError):
+                raise ValidationError({"margin": "Valeur attendue : entier entre 0 et 30."})
+        if not 0 <= margin_mm <= 30:
+            raise ValidationError({"margin": "Valeur attendue : entier entre 0 et 30."})
+        contenu = generer_pdf_facture(facture, orientation=orientation, margin_mm=margin_mm)
         response = FileResponse(
             BytesIO(contenu),
             content_type="application/pdf",
@@ -660,7 +676,15 @@ class FactureParLienView(APIView):
         )
         if facture is None:
             raise Http404("Facture introuvable.")
-        contenu = generer_pdf_facture(facture)
+        from apps.printing.models import PrintingSettings
+
+        printing_settings = PrintingSettings.objects.filter(
+            fournisseur=facture.vente.fournisseur
+        ).first()
+        contenu = generer_pdf_facture(
+            facture,
+            margin_mm=printing_settings.margin_mm if printing_settings else 4,
+        )
         response = FileResponse(
             BytesIO(contenu),
             content_type="application/pdf",
