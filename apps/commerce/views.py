@@ -582,7 +582,7 @@ class FactureViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
         facture = self.get_object()
-        orientation = (request.query_params.get("orientation") or "LANDSCAPE").upper()
+        orientation = (request.query_params.get("orientation") or "PORTRAIT").upper()
         if orientation not in {"PORTRAIT", "LANDSCAPE"}:
             raise ValidationError({"orientation": "Valeur attendue : PORTRAIT ou LANDSCAPE."})
         raw_margin = request.query_params.get("margin")
