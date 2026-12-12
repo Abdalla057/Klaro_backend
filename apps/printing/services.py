@@ -218,7 +218,13 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
         "rendering": {
             "paper_format": settings_obj.paper_format,
             "paper_width_mm": _paper_width_for_format(settings_obj.paper_format),
-            "orientation": settings_obj.orientation,
+            # Le modèle A4 KLARO est toujours rendu en 297 x 210 mm : l'axe de
+            # 210 mm porte l'en-tête/pied de page et les articles occupent 297 mm.
+            "orientation": (
+                PrintingSettings.Orientation.LANDSCAPE
+                if settings_obj.paper_format == PrintingSettings.PaperFormat.A4
+                else settings_obj.orientation
+            ),
             "margin_mm": settings_obj.margin_mm,
             "font_size": settings_obj.font_size,
             "line_spacing": float(settings_obj.line_spacing),

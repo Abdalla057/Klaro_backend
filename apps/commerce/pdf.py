@@ -6,6 +6,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
+    KeepTogether,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -26,13 +27,46 @@ def _texte(valeur):
     return "" if valeur is None else str(valeur)
 
 
-def generer_pdf_facture(facture, orientation="PORTRAIT"):
-    """Construit le PDF A4 d'une facture commerciale et retourne ses octets."""
+def _draw_page_chrome(canvas, doc, *, document_number, footer_text, title):
+    """En-tête courant (pages 2+) et pied de page sur chaque page.
+
+    Le pied de page est dessiné dans la marge basse : il occupe donc bien
+    l'extrémité opposée à l'en-tête sur l'axe des 210 mm de la feuille A4.
+    """
+    canvas.saveState()
+    page_width, page_height = doc.pagesize
+    left = doc.leftMargin
+    right = page_width - doc.rightMargin
+
+    if doc.page > 1:
+        canvas.setFillColor(colors.HexColor("#475569"))
+        canvas.setFont("Helvetica-Bold", 8)
+        canvas.drawString(left, page_height - doc.topMargin + 5 * mm, title)
+
+    footer_y = max(6 * mm, doc.bottomMargin - 9 * mm)
+    canvas.setStrokeColor(colors.HexColor("#CBD5E1"))
+    canvas.setLineWidth(0.4)
+    canvas.line(left, footer_y + 6 * mm, right, footer_y + 6 * mm)
+    canvas.setFillColor(colors.HexColor("#475569"))
+    canvas.setFont("Helvetica", 7.5)
+    canvas.drawString(left, footer_y, footer_text)
+    canvas.drawRightString(right, footer_y, f"Page {doc.page} - {document_number}")
+    canvas.restoreState()
+
+
+def generer_pdf_facture(facture, orientation="LANDSCAPE"):
+    """Construit le PDF A4 d'une facture commerciale et retourne ses octets.
+
+    Le modèle documentaire A4 de KLARO utilise une page de 297 x 210 mm :
+    l'axe de 210 mm porte l'en-tête (haut) et le pied de page (bas), tandis que
+    les articles se répartissent sur toute la longueur de 297 mm. Le paramètre
+    ``orientation`` reste accepté pour compatibilité (A5/portrait explicite).
+    """
     vente = facture.vente
     devise = facture.devise or "XOF"
-    normalized_orientation = str(orientation or "PORTRAIT").upper()
-    pagesize = landscape(A4) if normalized_orientation == "LANDSCAPE" else A4
-    margin = 18 * mm
+    normalized = str(orientation or "LANDSCAPE").upper()
+    pagesize = A4 if normalized == "PORTRAIT" else landscape(A4)
+    margin = 15 * mm
     content_width = pagesize[0] - (margin * 2)
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -50,32 +84,32 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
     style_titre = ParagraphStyle(
         "TitreFacture",
         parent=styles["Title"],
-        fontSize=20,
-        leading=24,
+        fontSize=19,
+        leading=22,
         textColor=colors.HexColor("#0F172A"),
-        spaceAfter=4,
+        spaceAfter=2,
     )
     style_sous_titre = ParagraphStyle(
         "SousTitreFacture",
         parent=styles["Normal"],
-        fontSize=9,
-        leading=12,
+        fontSize=8.5,
+        leading=11,
         textColor=colors.HexColor("#475569"),
     )
     style_section = ParagraphStyle(
         "SectionFacture",
         parent=styles["Heading3"],
-        fontSize=11,
-        leading=14,
+        fontSize=10.5,
+        leading=13,
         textColor=colors.HexColor("#0F172A"),
-        spaceBefore=10,
-        spaceAfter=4,
+        spaceBefore=6,
+        spaceAfter=3,
     )
     style_cellule = ParagraphStyle(
         "CelluleFacture",
         parent=styles["Normal"],
         fontSize=8.5,
-        leading=11,
+        leading=10.5,
     )
     style_cellule_droite = ParagraphStyle(
         "CelluleFactureDroite",
@@ -83,14 +117,18 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
         alignment=2,
     )
 
+    document_number = _texte(facture.numero)
+    title = f"Facture {document_number} - {_texte(facture.nom_commerce)}"
+    footer_text = "Merci pour votre confiance. Document généré par KLARO."
+
     elements = [
         Paragraph("FACTURE", style_titre),
         Paragraph(
-            f"Numéro : <b>{_texte(facture.numero)}</b> — "
+            f"Numéro : <b>{document_number}</b> — "
             f"Émise le {facture.date_emission:%d/%m/%Y à %H:%M}",
             style_sous_titre,
         ),
-        Spacer(1, 8),
+        Spacer(1, 6),
     ]
 
     entete = Table(
@@ -120,10 +158,10 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
                 ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
                 ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
                 ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
             ]
         )
     )
@@ -152,7 +190,7 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
         donnees,
         colWidths=[
             content_width * ratio
-            for ratio in (56 / 174, 20 / 174, 16 / 174, 28 / 174, 24 / 174, 30 / 174)
+            for ratio in (56 / 174, 18 / 174, 14 / 174, 30 / 174, 24 / 174, 32 / 174)
         ],
         repeatRows=1,
     )
@@ -162,19 +200,19 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F172A")),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, 0), 8.5),
+                ("FONTSIZE", (0, 0), (-1, 0), 8),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
             ]
         )
     )
     elements.append(tableau)
-    elements.append(Spacer(1, 10))
+    elements.append(Spacer(1, 6))
 
     modes = ", ".join(facture.modes_paiement or [])
 
@@ -197,13 +235,13 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
                 ("ALIGN", (1, 0), (1, -1), "RIGHT"),
                 ("LINEBELOW", (0, 0), (-1, -2), 0.4, colors.HexColor("#E2E8F0")),
                 ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F8FAFC")),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             ]
         )
     )
-    elements.append(totaux)
-    elements.append(Spacer(1, 12))
+    elements.append(KeepTogether([totaux]))
+    elements.append(Spacer(1, 8))
     elements.append(Paragraph("Situation actuelle de la vente", style_section))
     situation = Table(
         [
@@ -222,13 +260,13 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
                 ("ALIGN", (1, 0), (1, -1), "RIGHT"),
                 ("LINEBELOW", (0, 0), (-1, -2), 0.4, colors.HexColor("#E2E8F0")),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             ]
         )
     )
-    elements.append(situation)
-    elements.append(Spacer(1, 14))
+    elements.append(KeepTogether([situation]))
+    elements.append(Spacer(1, 10))
     elements.append(
         Paragraph(
             "Cette facture a été générée automatiquement à la validation de la "
@@ -237,6 +275,33 @@ def generer_pdf_facture(facture, orientation="PORTRAIT"):
             style_sous_titre,
         )
     )
+    elements.append(Spacer(1, 16))
+    signature = Table(
+        [["Signature et cachet", ""]],
+        colWidths=[content_width * 0.55, content_width * 0.45],
+        hAlign="RIGHT",
+    )
+    signature.setStyle(
+        TableStyle(
+            [
+                ("LINEABOVE", (0, 0), (0, 0), 0.5, colors.HexColor("#94A3B8")),
+                ("TOPPADDING", (0, 0), (0, 0), 4),
+                ("BOTTOMPADDING", (0, 0), (0, 0), 4),
+                ("FONTSIZE", (0, 0), (0, 0), 8),
+                ("TEXTCOLOR", (0, 0), (0, 0), colors.HexColor("#475569")),
+                ("ALIGN", (0, 0), (0, 0), "RIGHT"),
+            ]
+        )
+    )
+    elements.append(KeepTogether([signature]))
 
-    document.build(elements)
+    document.build(
+        elements,
+        onFirstPage=lambda canvas, doc: _draw_page_chrome(
+            canvas, doc, document_number=document_number, footer_text=footer_text, title=title
+        ),
+        onLaterPages=lambda canvas, doc: _draw_page_chrome(
+            canvas, doc, document_number=document_number, footer_text=footer_text, title=title
+        ),
+    )
     return buffer.getvalue()
