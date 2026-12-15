@@ -37,7 +37,7 @@ class PrinterProfile(models.Model):
     paper_width_mm = models.PositiveSmallIntegerField(
         default=80,
         validators=[MinValueValidator(48), MaxValueValidator(297)],
-        help_text="Largeur papier en mm (58, 80, 148, 210...).",
+        help_text="Largeur papier en mm (58, 80, 105, 148, 210...).",
     )
     is_default = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE)
@@ -62,6 +62,7 @@ class PrintingSettings(models.Model):
     class PaperFormat(models.TextChoices):
         A4 = "A4", "A4 (210 x 297 mm)"
         A5 = "A5", "A5 (148 x 210 mm)"
+        A6 = "A6", "A6 (105 x 148 mm)"
         THERMAL_80 = "THERMAL_80", "Ticket 80 mm"
         THERMAL_58 = "THERMAL_58", "Ticket 58 mm"
 

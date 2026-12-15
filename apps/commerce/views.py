@@ -585,14 +585,16 @@ class FactureViewSet(viewsets.ReadOnlyModelViewSet):
         orientation = (request.query_params.get("orientation") or "PORTRAIT").upper()
         if orientation not in {"PORTRAIT", "LANDSCAPE"}:
             raise ValidationError({"orientation": "Valeur attendue : PORTRAIT ou LANDSCAPE."})
+        paper_format = (request.query_params.get("paper") or "").upper().strip()
+        if paper_format and paper_format not in {"A4", "A5", "A6"}:
+            raise ValidationError({"paper": "Valeur attendue : A4, A5 ou A6."})
         raw_margin = request.query_params.get("margin")
-        if raw_margin is None:
-            # Aligner le PDF sur la marge configurée pour l'impression physique.
-            from apps.printing.models import PrintingSettings
+        from apps.printing.models import PrintingSettings
 
-            printing_settings = PrintingSettings.objects.filter(
-                fournisseur=facture.vente.fournisseur
-            ).first()
+        printing_settings = PrintingSettings.objects.filter(
+            fournisseur=facture.vente.fournisseur
+        ).first()
+        if raw_margin is None:
             margin_mm = printing_settings.margin_mm if printing_settings else 4
         else:
             try:
@@ -601,7 +603,12 @@ class FactureViewSet(viewsets.ReadOnlyModelViewSet):
                 raise ValidationError({"margin": "Valeur attendue : entier entre 0 et 30."})
         if not 0 <= margin_mm <= 30:
             raise ValidationError({"margin": "Valeur attendue : entier entre 0 et 30."})
-        contenu = generer_pdf_facture(facture, orientation=orientation, margin_mm=margin_mm)
+        contenu = generer_pdf_facture(
+            facture,
+            orientation=orientation,
+            margin_mm=margin_mm,
+            paper_format=paper_format or (printing_settings.paper_format if printing_settings else "A4"),
+        )
         response = FileResponse(
             BytesIO(contenu),
             content_type="application/pdf",

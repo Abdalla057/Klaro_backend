@@ -355,41 +355,50 @@ class PrintJobServiceTests(TestCase):
         self.assertIn("connexion refusée", job.error_message)
         self.assertEqual(PrintHistory.objects.filter(job=job, status="FAILED").count(), 1)
 
-    def test_pdf_portrait_is_a4_and_not_rotated(self):
-        pdf = generer_pdf_facture(self.facture, orientation="PORTRAIT")
-        self.assertTrue(pdf.startswith(b"%PDF"))
+    def _media_box(self, pdf):
         match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf)
-        self.assertIsNotNone(match, "MediaBox A4 introuvable")
-        width, height = (float(value) for value in match.groups())
-        self.assertAlmostEqual(width, 595.28, places=1)
-        self.assertAlmostEqual(height, 841.89, places=1)
-        self.assertNotRegex(pdf, rb"/Rotate\s+90")
+        self.assertIsNotNone(match, "MediaBox introuvable")
+        return tuple(float(v) for v in match.groups())
+
+    def test_pdf_a4_portrait_and_landscape_real_dimensions(self):
+        portrait = generer_pdf_facture(self.facture, orientation="PORTRAIT", paper_format="A4")
+        landscape_pdf = generer_pdf_facture(self.facture, orientation="LANDSCAPE", paper_format="A4")
+        self.assertAlmostEqual(self._media_box(portrait)[0], 595.28, places=1)
+        self.assertAlmostEqual(self._media_box(portrait)[1], 841.89, places=1)
+        self.assertAlmostEqual(self._media_box(landscape_pdf)[0], 841.89, places=1)
+        self.assertAlmostEqual(self._media_box(landscape_pdf)[1], 595.28, places=1)
+        self.assertNotRegex(portrait + landscape_pdf, rb"/Rotate\s+(90|180|270)")
+
+    def test_pdf_a5_a6_portrait_and_landscape_real_dimensions(self):
+        cases = {
+            ("A5", "PORTRAIT"): (419.53, 595.28),
+            ("A5", "LANDSCAPE"): (595.28, 419.53),
+            ("A6", "PORTRAIT"): (297.64, 419.53),
+            ("A6", "LANDSCAPE"): (419.53, 297.64),
+        }
+        for (paper, orientation), expected in cases.items():
+            pdf = generer_pdf_facture(self.facture, orientation=orientation, paper_format=paper)
+            width, height = self._media_box(pdf)
+            self.assertAlmostEqual(width, expected[0], places=1, msg=f"{paper} {orientation} width")
+            self.assertAlmostEqual(height, expected[1], places=1, msg=f"{paper} {orientation} height")
+            self.assertNotRegex(pdf, rb"/Rotate\s+(90|180|270)")
 
     def test_pdf_safe_margin_matches_html_formula(self):
-        # Même formule que standardLayout (invoiceTemplate.ts) : marge configurée
-        # + 6 mm de sécurité, bornée entre 8 et 16 mm.
-        self.assertEqual(_safe_margin_mm(4), 10)
-        self.assertEqual(_safe_margin_mm(12), 16)
-        self.assertEqual(_safe_margin_mm(0), 10)
-        self.assertEqual(_safe_margin_mm(30), 16)
-        self.assertEqual(_safe_margin_mm(None), 10)
+        # A4: marge configurée + 6 mm sécurité, bornée 8-16.
+        self.assertEqual(_safe_margin_mm(4, "A4"), 10)
+        self.assertEqual(_safe_margin_mm(12, "A4"), 16)
+        self.assertEqual(_safe_margin_mm(0, "A4"), 10)
+        self.assertEqual(_safe_margin_mm(30, "A4"), 16)
+        self.assertEqual(_safe_margin_mm(None, "A4"), 10)
+        # A5/A6 bornes compactes.
+        self.assertEqual(_safe_margin_mm(8, "A5"), 8)
+        self.assertEqual(_safe_margin_mm(2, "A6"), 4)
 
     def test_pdf_defaults_to_a4_portrait(self):
         pdf = generer_pdf_facture(self.facture)
-        match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf)
-        self.assertIsNotNone(match, "MediaBox A4 introuvable")
-        width, height = (float(value) for value in match.groups())
+        width, height = self._media_box(pdf)
         self.assertAlmostEqual(width, 595.28, places=1)
         self.assertAlmostEqual(height, 841.89, places=1)
-        self.assertNotRegex(pdf, rb"/Rotate\s+90")
-
-    def test_pdf_landscape_is_really_horizontal(self):
-        pdf = generer_pdf_facture(self.facture, orientation="LANDSCAPE")
-        match = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf)
-        self.assertIsNotNone(match, "MediaBox A4 paysage introuvable")
-        width, height = (float(value) for value in match.groups())
-        self.assertAlmostEqual(width, 841.89, places=1)
-        self.assertAlmostEqual(height, 595.28, places=1)
         self.assertNotRegex(pdf, rb"/Rotate\s+90")
 
     def test_transmit_rejects_non_network_printer(self):

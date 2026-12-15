@@ -2,7 +2,7 @@ from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.pagesizes import A4, A5, A6, landscape, portrait
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
@@ -70,14 +70,31 @@ def _printing_settings(facture):
 A4_SAFETY_MM = 6
 
 
-def _safe_margin_mm(margin_mm):
+def _safe_margin_mm(margin_mm, paper_format="A4"):
+    paper = str(paper_format or "A4").upper()
+    default = 4.0 if paper == "A4" else 8.0 if paper == "A5" else 5.0
     try:
         configured = float(margin_mm)
     except (TypeError, ValueError):
-        configured = 4.0
+        configured = default
     if configured <= 0:
-        configured = 4.0
-    return min(16.0, max(8.0, configured + A4_SAFETY_MM))
+        configured = default
+    if paper == "A4":
+        return min(16.0, max(8.0, configured + A4_SAFETY_MM))
+    if paper == "A6":
+        return min(10.0, max(4.0, configured))
+    return min(14.0, max(6.0, configured))
+
+
+def _page_size_for(paper_format="A4", orientation="PORTRAIT"):
+    paper = str(paper_format or "A4").upper()
+    normalized = str(orientation or "PORTRAIT").upper()
+    base = A4
+    if paper == "A5":
+        base = A5
+    elif paper == "A6":
+        base = A6
+    return landscape(base) if normalized == "LANDSCAPE" else portrait(base)
 
 
 def _draw_page_chrome(canvas, doc, *, document_number, footer_text, title):
@@ -103,24 +120,24 @@ def _draw_page_chrome(canvas, doc, *, document_number, footer_text, title):
     canvas.restoreState()
 
 
-def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4):
-    """Construit le PDF A4 d'une facture commerciale et retourne ses octets.
+def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_format=None):
+    """Construit le PDF documentaire (A4/A5/A6) d'une facture et retourne ses octets.
 
-    Modèle de référence : facture A4 **portrait** 210 × 297 mm. L'en-tête
-    (entreprise + encadré client) et le pied de page occupent la largeur de
-    210 mm ; les articles se déroulent verticalement sur 297 mm.
-
-    ``margin_mm`` provient des réglages d'impression : la marge effective est
-    calculée avec la même formule que le rendu HTML (marge configurée + 6 mm de
-    sécurité, bornée entre 8 et 16 mm) afin que le PDF et l'impression physique
-    partagent exactement les mêmes dimensions et marges. ``orientation`` reste
-    accepté pour les documents explicitement paysage (A5/portrait explicite).
+    - A4: modèle KLARO portrait 210x297 (header/footer sur largeur, lignes verticales).
+    - A5/A6: portrait ou paysage selon l'orientation demandée.
+    Les marges sont alignées avec le rendu HTML pour éviter les coupes.
     """
     vente = facture.vente
     devise = facture.devise or "XOF"
+    settings = _printing_settings(facture)
+    paper = str(paper_format or (getattr(settings, "paper_format", None) or "A4")).upper()
+    if paper not in {"A4", "A5", "A6"}:
+        paper = "A4"
     normalized = str(orientation or "PORTRAIT").upper()
-    pagesize = landscape(A4) if normalized == "LANDSCAPE" else A4
-    margin = _safe_margin_mm(margin_mm) * mm
+    if normalized not in {"PORTRAIT", "LANDSCAPE"}:
+        normalized = "PORTRAIT"
+    pagesize = _page_size_for(paper, normalized)
+    margin = _safe_margin_mm(margin_mm, paper) * mm
     content_width = pagesize[0] - (margin * 2)
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -134,62 +151,65 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4):
         author=facture.nom_commerce,
     )
 
-    settings = _printing_settings(facture)
-
     styles = getSampleStyleSheet()
+    base_font = 13 if paper == "A4" else 10.5 if paper == "A5" else 9
+    small_font = 8.2 if paper in {"A4", "A5"} else 7.2
+    label_font = 7.5 if paper in {"A4", "A5"} else 6.8
+    number_font = 13 if paper == "A4" else 11 if paper == "A5" else 9.5
+    row_pad = 4 if paper == "A4" else 3 if paper == "A5" else 2.2
     style_brand = ParagraphStyle(
         "MarqueFacture",
         parent=styles["Normal"],
         fontName="Helvetica-Bold",
-        fontSize=14,
-        leading=16,
+        fontSize=base_font + 2,
+        leading=base_font + 4,
         textColor=colors.HexColor("#0F172A"),
     )
     style_activity = ParagraphStyle(
         "ActiviteFacture",
         parent=styles["Normal"],
         fontName="Helvetica-Oblique",
-        fontSize=8.5,
-        leading=11,
+        fontSize=small_font,
+        leading=small_font + 2.2,
         textColor=colors.HexColor("#334155"),
     )
     style_seller = ParagraphStyle(
         "VendeurFacture",
         parent=styles["Normal"],
-        fontSize=8.2,
-        leading=11,
+        fontSize=small_font,
+        leading=small_font + 2.4,
         textColor=colors.HexColor("#334155"),
     )
     style_client_label = ParagraphStyle(
         "ClientLabelFacture",
         parent=styles["Normal"],
         fontName="Helvetica",
-        fontSize=7.5,
-        leading=10,
+        fontSize=label_font,
+        leading=label_font + 2,
         textColor=colors.HexColor("#475569"),
     )
     style_client_value = ParagraphStyle(
         "ClientValueFacture",
         parent=styles["Normal"],
         fontName="Helvetica-Bold",
-        fontSize=8.2,
-        leading=11,
+        fontSize=small_font,
+        leading=small_font + 2.2,
         textColor=colors.HexColor("#0F172A"),
     )
     style_invoice_number = ParagraphStyle(
         "NumeroFacture",
         parent=styles["Normal"],
         fontName="Helvetica-Bold",
-        fontSize=13,
-        leading=16,
+        fontSize=number_font,
+        leading=number_font + 3,
         alignment=1,
         textColor=colors.HexColor("#0F172A"),
     )
     style_cellule = ParagraphStyle(
         "CelluleFacture",
         parent=styles["Normal"],
-        fontSize=8.2,
-        leading=10.5,
+        fontSize=small_font,
+        leading=small_font + 2.2,
     )
     style_cellule_droite = ParagraphStyle(
         "CelluleFactureDroite",
@@ -205,8 +225,8 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4):
         "VisaFacture",
         parent=styles["Normal"],
         fontName="Helvetica-Bold",
-        fontSize=7.5,
-        leading=10,
+        fontSize=label_font,
+        leading=label_font + 2.5,
         textColor=colors.HexColor("#0F172A"),
     )
 
@@ -357,13 +377,13 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4):
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#0F172A")),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, 0), 8),
+                ("FONTSIZE", (0, 0), (-1, 0), small_font),
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#64748B")),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4 if paper != "A6" else 2.5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4 if paper != "A6" else 2.5),
+                ("TOPPADDING", (0, 0), (-1, -1), row_pad),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), row_pad),
             ]
         )
     )
@@ -389,14 +409,14 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4):
             [
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+                ("FONTSIZE", (0, 0), (-1, 0), label_font),
                 ("ALIGN", (0, 0), (-1, 0), "CENTER"),
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#64748B")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4 if paper != "A6" else 2.5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4 if paper != "A6" else 2.5),
+                ("TOPPADDING", (0, 0), (-1, -1), row_pad),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), row_pad),
             ]
         )
     )
@@ -408,12 +428,13 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4):
         elements.append(Paragraph(f"Paiement : {_texte(modes)}", style_seller))
 
     elements.append(Spacer(1, 14))
+    visa_height = 23 * mm if paper == "A4" else 18 * mm if paper == "A5" else 14 * mm
     visas = Table(
         [
             [Paragraph("VISA RESPONSABLE DEPOT", style_visa), Paragraph("VISA LIVREUR", style_visa), Paragraph("VISA CAISSIER", style_visa)],
         ],
         colWidths=[content_width / 3, content_width / 3, content_width / 3],
-        rowHeights=[23 * mm],
+        rowHeights=[visa_height],
     )
     visas.setStyle(
         TableStyle(

@@ -57,6 +57,7 @@ def _paper_width_for_format(paper_format: str) -> int:
     return {
         PrintingSettings.PaperFormat.A4: 210,
         PrintingSettings.PaperFormat.A5: 148,
+        PrintingSettings.PaperFormat.A6: 105,
         PrintingSettings.PaperFormat.THERMAL_80: 80,
         PrintingSettings.PaperFormat.THERMAL_58: 58,
     }.get(paper_format, 80)
@@ -244,14 +245,8 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
         "rendering": {
             "paper_format": settings_obj.paper_format,
             "paper_width_mm": _paper_width_for_format(settings_obj.paper_format),
-            # Le modèle A4 KLARO est un document portrait 210 x 297 mm : en-tête
-            # et pied de page sur la largeur de 210 mm, articles sur la hauteur
-            # de 297 mm. A5 conserve l'orientation explicitement choisie.
-            "orientation": (
-                PrintingSettings.Orientation.PORTRAIT
-                if settings_obj.paper_format == PrintingSettings.PaperFormat.A4
-                else settings_obj.orientation
-            ),
+            # Portrait par défaut; paysage si demandé (A4/A5/A6).
+            "orientation": settings_obj.orientation or PrintingSettings.Orientation.PORTRAIT,
             "margin_mm": settings_obj.margin_mm,
             "font_size": settings_obj.font_size,
             "line_spacing": float(settings_obj.line_spacing),

@@ -94,9 +94,9 @@ class PrinterProfileSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"capability": "Une HP LaserJet utilise HTML ou PDF, pas ESC/POS."}
                 )
-            if width not in (148, 210):
+            if width not in (105, 148, 210):
                 raise serializers.ValidationError(
-                    {"paper_width_mm": "Une HP LaserJet P1102/P1102w utilise A4 (210) ou A5 (148)."}
+                    {"paper_width_mm": "Une HP LaserJet P1102/P1102w utilise A4 (210), A5 (148) ou A6 (105)."}
                 )
             p1102_only = "p1102" in label and "p1102w" not in label
             if p1102_only and connection_type == PrinterProfile.ConnectionType.NETWORK:
