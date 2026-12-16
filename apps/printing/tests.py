@@ -7,7 +7,12 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import ValidationError
 
 from apps.commerce.models import Facture, Vente
-from apps.commerce.pdf import _safe_margin_mm, generer_pdf_facture
+from apps.commerce.pdf import (
+    _items_columns_mm,
+    _safe_margin_mm,
+    _totals_columns_mm,
+    generer_pdf_facture,
+)
 from apps.fournisseurs.models import Fournisseur
 from apps.printing.escpos import render_invoice_receipt, render_test_ticket, validate_network_endpoint
 from apps.printing.models import PrintHistory, PrintJob, PrinterProfile
@@ -393,6 +398,59 @@ class PrintJobServiceTests(TestCase):
         # A5/A6 bornes compactes.
         self.assertEqual(_safe_margin_mm(8, "A5"), 8)
         self.assertEqual(_safe_margin_mm(2, "A6"), 4)
+
+    def test_a5_columns_fit_content_width(self):
+        lignes = [
+            {
+                "nom_produit": "Désignation très longue avec plusieurs mots pour forcer le retour à la ligne",
+                "description": "Détail complémentaire particulièrement long pour contrôler la largeur",
+                "quantite": "1",
+                "prix_unitaire": "999999999999",
+                "sous_total": "999999999999",
+            }
+            for _ in range(10)
+        ]
+        for content_width in (120, 124, 132, 182):
+            items = _items_columns_mm(content_width, "A5", lignes, "XOF", 8.2)
+            totals = _totals_columns_mm(
+                content_width,
+                "A5",
+                ["999999999999", "999999999998", "1"],
+                "XOF",
+                7.5,
+            )
+            self.assertAlmostEqual(sum(items), content_width, places=2)
+            self.assertAlmostEqual(sum(totals), content_width, places=2)
+            self.assertGreaterEqual(items[1], 29)
+            self.assertGreaterEqual(items[2], 18)
+            self.assertGreaterEqual(items[3], 20)
+            self.assertTrue(all(width > 0 for width in items))
+            self.assertTrue(all(width > 0 for width in totals))
+
+    def test_pdf_a5_line_counts_long_text_and_high_amounts(self):
+        for count in (2, 5, 10, 35):
+            self.facture.lignes = [
+                {
+                    "nom_produit": f"Article {index} avec une désignation très longue et détaillée",
+                    "description": "Description complémentaire destinée à vérifier le retour à la ligne",
+                    "quantite": "1",
+                    "prix_unitaire": "999999999999",
+                    "sous_total": "999999999999",
+                }
+                for index in range(count)
+            ]
+            self.facture.montant_total = Decimal("999999999999")
+            self.facture.montant_paye = Decimal("500000000000")
+            self.facture.reste_a_payer = Decimal("499999999999")
+            pdf = generer_pdf_facture(self.facture, orientation="PORTRAIT", paper_format="A5")
+            width, height = self._media_box(pdf)
+            self.assertAlmostEqual(width, 419.53, places=1)
+            self.assertAlmostEqual(height, 595.28, places=1)
+            self.assertNotRegex(pdf, rb"/Rotate\s+(90|180|270)")
+            page_count = len(re.findall(rb"/Type\s*/Page\b", pdf))
+            self.assertGreaterEqual(page_count, 1)
+            if count == 35:
+                self.assertGreaterEqual(page_count, 2)
 
     def test_pdf_defaults_to_a4_portrait(self):
         pdf = generer_pdf_facture(self.facture)

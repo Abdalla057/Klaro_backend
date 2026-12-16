@@ -5,6 +5,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, A5, A6, landscape, portrait
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (
     KeepTogether,
     Paragraph,
@@ -84,6 +85,61 @@ def _safe_margin_mm(margin_mm, paper_format="A4"):
     if paper == "A6":
         return min(10.0, max(4.0, configured))
     return min(14.0, max(6.0, configured))
+
+
+def _clamp(value, lower, upper):
+    return min(max(value, lower), upper)
+
+
+def _monetary_width_mm(values, devise, font_size, minimum, maximum, padding_mm=2.4):
+    largest = 0.0
+    for value in values:
+        largest = max(largest, stringWidth(_montant(value, devise), "Helvetica", font_size) / mm)
+    return _clamp(largest + padding_mm * 2 + 1, minimum, maximum)
+
+
+def _items_columns_mm(content_width_mm, paper, lignes, devise, font_size):
+    if paper != "A5":
+        return [content_width_mm * ratio for ratio in (11 / 100, 53 / 100, 17 / 100, 19 / 100)]
+    lignes = lignes or []
+    price_width = _monetary_width_mm(
+        [ligne.get("prix_unitaire") for ligne in lignes], devise, font_size, 20, 32
+    )
+    line_total_width = _monetary_width_mm(
+        [ligne.get("sous_total") for ligne in lignes], devise, font_size, 22, 34
+    )
+    qty_width = _clamp(content_width_mm * 0.075, 8, 11)
+    min_name_width = max(34, content_width_mm * 0.3)
+    if qty_width + price_width + line_total_width + min_name_width > content_width_mm:
+        scale = (content_width_mm - min_name_width - qty_width) / (price_width + line_total_width)
+        price_width *= scale
+        line_total_width *= scale
+    name_width = content_width_mm - qty_width - price_width - line_total_width
+    return [qty_width, name_width, price_width, line_total_width]
+
+
+def _totals_columns_mm(content_width_mm, paper, amounts, devise, font_size):
+    if paper != "A5" or content_width_mm > 150:
+        return [content_width_mm * ratio for ratio in (18 / 100, 27 / 100, 27 / 100, 28 / 100)]
+    widths = [_monetary_width_mm([amount], devise, font_size, 22, 36, 3) for amount in amounts]
+    first_width = _clamp(content_width_mm * 0.17, 18, 24)
+    available_width = content_width_mm - first_width
+    amounts_width = sum(widths)
+    if amounts_width > available_width:
+        scale = available_width / amounts_width
+        widths = [width * scale for width in widths]
+    else:
+        extra_width = available_width - amounts_width
+        headroom = [36 - width for width in widths]
+        capacity = sum(headroom)
+        if capacity > 0:
+            addition = min(extra_width, capacity)
+            widths = [
+                width + addition * space / capacity
+                for width, space in zip(widths, headroom)
+            ]
+    first_width = content_width_mm - sum(widths)
+    return [first_width, *widths]
 
 
 def _page_size_for(paper_format="A4", orientation="PORTRAIT"):
@@ -229,6 +285,31 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
         leading=label_font + 2.5,
         textColor=colors.HexColor("#0F172A"),
     )
+    style_entete_centre = ParagraphStyle(
+        "EnteteFactureCentre",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=small_font,
+        leading=small_font + 2,
+        alignment=1,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    style_entete_gauche = ParagraphStyle(
+        "EnteteFactureGauche",
+        parent=style_entete_centre,
+        alignment=0,
+    )
+    style_entete_droite = ParagraphStyle(
+        "EnteteFactureDroite",
+        parent=style_entete_centre,
+        alignment=2,
+    )
+    style_entete_petit = ParagraphStyle(
+        "EnteteFacturePetit",
+        parent=style_entete_centre,
+        fontSize=label_font,
+        leading=label_font + 2,
+    )
 
     document_number = _texte(facture.numero)
     title = f"Facture {document_number} - {_texte(facture.nom_commerce)}"
@@ -349,7 +430,14 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
     ]
 
     lignes = facture.lignes or []
-    donnees = [["Qtés", "Désignation", "P unitaire", "Montant TTC"]]
+    donnees = [
+        [
+            Paragraph("Qtés", style_entete_centre),
+            Paragraph("Désignation", style_entete_gauche),
+            Paragraph("P unitaire", style_entete_droite),
+            Paragraph("Montant TTC", style_entete_droite),
+        ]
+    ]
     for ligne in lignes:
         nom = _texte(ligne.get("nom_produit") or ligne.get("description") or "Article")
         desc = _texte(ligne.get("description"))
@@ -366,9 +454,7 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
 
     tableau = Table(
         donnees,
-        colWidths=[
-            content_width * ratio for ratio in (11 / 100, 53 / 100, 17 / 100, 19 / 100)
-        ],
+        colWidths=[width * mm for width in _items_columns_mm(content_width / mm, paper, lignes, devise, small_font)],
         repeatRows=1,
     )
     tableau.setStyle(
@@ -392,7 +478,12 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
 
     totaux = Table(
         [
-            ["TOTAL Articles", "TOTAL", "ACOMPTE", "NET À PAYER"],
+            [
+                Paragraph("TOTAL Articles", style_entete_petit),
+                Paragraph("TOTAL", style_entete_petit),
+                Paragraph("ACOMPTE", style_entete_petit),
+                Paragraph("NET À PAYER", style_entete_petit),
+            ],
             [
                 Paragraph(_total_articles(lignes), style_cellule_centre),
                 Paragraph(_montant(facture.montant_total, devise), style_cellule_droite),
@@ -401,7 +492,14 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
             ],
         ],
         colWidths=[
-            content_width * ratio for ratio in (18 / 100, 27 / 100, 27 / 100, 28 / 100)
+            width * mm
+            for width in _totals_columns_mm(
+                content_width / mm,
+                paper,
+                [facture.montant_total, facture.montant_paye, facture.reste_a_payer],
+                devise,
+                label_font,
+            )
         ],
     )
     totaux.setStyle(
