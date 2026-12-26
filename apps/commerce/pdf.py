@@ -144,7 +144,8 @@ def _totals_columns_mm(content_width_mm, paper, amounts, devise, font_size):
 
 def _page_size_for(paper_format="A4", orientation="PORTRAIT"):
     paper = str(paper_format or "A4").upper()
-    normalized = str(orientation or "PORTRAIT").upper()
+    # Une facture A5 est toujours en portrait : 148 mm de large x 210 mm de haut.
+    normalized = "PORTRAIT" if paper == "A5" else str(orientation or "PORTRAIT").upper()
     base = A4
     if paper == "A5":
         base = A5
@@ -180,7 +181,8 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
     """Construit le PDF documentaire (A4/A5/A6) d'une facture et retourne ses octets.
 
     - A4: modèle KLARO portrait 210x297 (header/footer sur largeur, lignes verticales).
-    - A5/A6: portrait ou paysage selon l'orientation demandée.
+    - A5: toujours portrait 148x210, quelle que soit l'orientation demandée.
+    - A6: portrait ou paysage selon l'orientation demandée.
     Les marges sont alignées avec le rendu HTML pour éviter les coupes.
     """
     vente = facture.vente

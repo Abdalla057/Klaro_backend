@@ -374,10 +374,11 @@ class PrintJobServiceTests(TestCase):
         self.assertAlmostEqual(self._media_box(landscape_pdf)[1], 595.28, places=1)
         self.assertNotRegex(portrait + landscape_pdf, rb"/Rotate\s+(90|180|270)")
 
-    def test_pdf_a5_a6_portrait_and_landscape_real_dimensions(self):
+    def test_pdf_a5_always_portrait_and_a6_real_dimensions(self):
         cases = {
             ("A5", "PORTRAIT"): (419.53, 595.28),
-            ("A5", "LANDSCAPE"): (595.28, 419.53),
+            # L'A5 reste en portrait même si le paysage est demandé.
+            ("A5", "LANDSCAPE"): (419.53, 595.28),
             ("A6", "PORTRAIT"): (297.64, 419.53),
             ("A6", "LANDSCAPE"): (419.53, 297.64),
         }
