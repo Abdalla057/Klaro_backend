@@ -30,6 +30,7 @@ from .services import (
     statut_activation,
     verifier_code_activation,
 )
+from .throttles import ConnexionTelephoneThrottle
 
 
 class MeView(generics.RetrieveAPIView):
@@ -47,7 +48,7 @@ class ConnexionView(TokenObtainPairView):
 
     serializer_class = ConnexionSerializer
     permission_classes = [permissions.AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedRateThrottle, ConnexionTelephoneThrottle]
     throttle_scope = "login"
 
     @extend_schema(

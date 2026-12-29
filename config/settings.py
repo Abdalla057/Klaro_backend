@@ -101,6 +101,7 @@ REST_FRAMEWORK = {
     'EXCEPTION_HANDLER': 'config.exception_handler.api_exception_handler',
     'DEFAULT_THROTTLE_RATES': {
         'login': '5/min',
+        'login_telephone': '20/15min',
         'refresh': '30/min',
         'activation': '5/min',
         'renvoi_code': '3/10min',

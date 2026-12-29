@@ -5,6 +5,7 @@ from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient, APITestCase
 
 from apps.abonnements.models import Abonnement, PlanAbonnement
@@ -12,6 +13,7 @@ from apps.agents.models import Agent
 from apps.clients.models import Client
 from apps.comptes.models import Utilisateur
 from apps.encaissements.models import Encaissement
+from apps.encaissements.services import annuler_encaissement, confirmer_encaissement
 from apps.fournisseurs.models import Fournisseur
 
 
@@ -356,3 +358,38 @@ class EncaissementTests(APITestCase):
             self._api(self.client_user).get("/api/fournisseurs/").data["count"],
             0,
         )
+
+    def test_encaissement_ni_modifiable_ni_supprimable(self):
+        encaissement = Encaissement.objects.create(
+            client=self.client_profil, montant=Decimal("1000.00")
+        )
+        url = f"/api/encaissements/{encaissement.pk}/"
+        for utilisateur in (self.client_user, self.agent_user, self.fournisseur_user):
+            api = self._api(utilisateur)
+            for reponse in (
+                api.patch(url, {"montant": "5"}, format="json"),
+                api.put(url, {"montant": "5"}, format="json"),
+                api.delete(url),
+            ):
+                self.assertEqual(
+                    reponse.status_code, status.HTTP_405_METHOD_NOT_ALLOWED
+                )
+        encaissement.refresh_from_db()
+        self.assertEqual(encaissement.montant, Decimal("1000.00"))
+
+    def test_deux_confirmations_simultanees_ne_debitent_qu_une_fois(self):
+        encaissement = Encaissement.objects.create(
+            client=self.client_profil, montant=Decimal("1000.00")
+        )
+        solde = Client.objects.get(pk=self.client_profil.pk).solde_du
+        # Deux requêtes ont lu l'encaissement avant qu'il soit confirmé.
+        premiere = Encaissement.objects.get(pk=encaissement.pk)
+        seconde = Encaissement.objects.get(pk=encaissement.pk)
+        troisieme = Encaissement.objects.get(pk=encaissement.pk)
+        confirmer_encaissement(premiere, self.agent_profil)
+        with self.assertRaises(ValidationError):
+            confirmer_encaissement(seconde, self.agent_profil)
+        with self.assertRaises(ValidationError):
+            annuler_encaissement(troisieme, self.client_user)
+        self.client_profil.refresh_from_db()
+        self.assertEqual(self.client_profil.solde_du, solde - Decimal("1000.00"))

@@ -29,9 +29,12 @@ from .models import (
     NotificationClient,
     NotificationExterne,
     Produit,
+    ProduitUnite,
     Vente,
 )
 from .notifications import dispatcher_notifications, envoyer_whatsapp
+from .pdf import generer_pdf_facture
+from .services import creer_commande_achat, statistiques_fournisseur
 
 
 @override_settings(
@@ -835,3 +838,89 @@ class CommerceTests(APITestCase):
 
         reponse = self.api_fournisseur.get("/api/commerce/dettes/resume/")
         self.assertEqual(reponse.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cout_et_marge_d_un_produit_achete_et_vendu_par_carton(self):
+        produit = self._creer_produit(prix_achat="0.00", stock=None)
+        carton = ProduitUnite.objects.create(
+            produit_id=produit["id"],
+            nom="carton de test",
+            facteur_conversion=Decimal("12"),
+        )
+        produit["unites"] = [{"id": carton.pk}]
+        commande = self._creer_commande_achat(
+            produit, quantite="1.000", prix_achat_unitaire="12000.00"
+        )
+        reception = self.api_fournisseur.post(
+            f"/api/commerce/commandes-achat/{commande.data['id']}/receptionner/",
+            {
+                "lignes": [
+                    {
+                        "ligne_commande": commande.data["lignes"][0]["id"],
+                        "quantite": "1.000",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(reception.status_code, status.HTTP_201_CREATED)
+        produit_db = Produit.objects.get(pk=produit["id"])
+        self.assertEqual(produit_db.prix_achat, Decimal("1000.00"))
+
+        # Sans prix saisi, le prix proposé est celui du carton entier.
+        ligne = creer_commande_achat(
+            fournisseur=self.fournisseur,
+            fournisseur_marchandise=FournisseurMarchandise.objects.first(),
+            lignes=[{"produit": produit_db, "unite": carton, "quantite": 1}],
+        ).lignes.get()
+        self.assertEqual(ligne.prix_achat_unitaire, Decimal("12000.00"))
+
+        vente = self.api_fournisseur.post(
+            "/api/commerce/ventes/",
+            {
+                "client": self.client_profil.pk,
+                "lignes": [
+                    {
+                        "type_ligne": "CATALOGUE",
+                        "produit": produit["id"],
+                        "unite": carton.pk,
+                        "quantite": "1",
+                        "prix_unitaire": "18000.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(vente.status_code, status.HTTP_201_CREATED, vente.data)
+        marge = statistiques_fournisseur(self.fournisseur)["ventes"]["marge"]
+        self.assertEqual(Decimal(marge), Decimal("6000"))
+
+    def test_pdf_traite_les_balises_saisies_comme_du_texte(self):
+        with TemporaryDirectory() as dossier:
+            chemin = f"{dossier}/secret.png".replace("\\", "/")
+            Image.new("RGB", (5, 5), "red").save(chemin)
+            image = f'<img src="{chemin}" width="5" height="5"/>'
+            for nom in ("Vis <b 5mm", "Tube A & B", image):
+                reponse = self.api_fournisseur.post(
+                    "/api/commerce/ventes/",
+                    {
+                        "client_occasionnel": {"nom": nom, "adresse": nom},
+                        "lignes": [
+                            {
+                                "type_ligne": "LIBRE",
+                                "nom_produit": nom,
+                                "description": f"Détail {nom}",
+                                "quantite": "1",
+                                "prix_unitaire": "100",
+                            }
+                        ],
+                    },
+                    format="json",
+                )
+                self.assertEqual(
+                    reponse.status_code, status.HTTP_201_CREATED, reponse.data
+                )
+                pdf = generer_pdf_facture(
+                    Facture.objects.get(pk=reponse.data["facture_id"])
+                )
+                self.assertTrue(pdf.startswith(b"%PDF"))
+                self.assertNotIn(b"/Subtype /Image", pdf)

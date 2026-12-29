@@ -21,6 +21,9 @@ class EncaissementViewSet(viewsets.ModelViewSet):
         permissions.IsAuthenticated,
         AbonnementActifPourEcriture,
     ]
+    # Un encaissement ne se modifie ni ne se supprime : il se confirme ou
+    # s'annule, pour rester cohérent avec le journal financier.
+    http_method_names = ["get", "post", "head", "options"]
 
     def get_permissions(self):
         permissions_ecriture = [

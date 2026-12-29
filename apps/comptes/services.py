@@ -33,15 +33,30 @@ def _profil_ou_erreur(telephone, verrou=False):
     return profil
 
 
+def _avec_profil_verrouille(telephone, operation):
+    """Exécute l'opération sur le profil verrouillé.
+
+    L'erreur de validation n'est levée qu'après la transaction : le compteur
+    de tentatives doit être conservé même si la réponse HTTP est une erreur.
+    """
+    erreur = None
+    resultat = None
+    with transaction.atomic():
+        profil = _profil_ou_erreur(telephone, verrou=True)
+        try:
+            resultat = operation(profil)
+        except DjangoValidationError as exc:
+            erreur = exc
+    if erreur is not None:
+        raise ValidationError(erreur.messages) from erreur
+    return profil, resultat
+
+
 def verifier_code_activation(telephone, code):
-    # Pas de transaction englobante : un échec doit persister le compteur de
-    # tentatives, même si la réponse HTTP est une erreur.
-    profil = _profil_ou_erreur(telephone, verrou=False)
-    try:
-        token = profil.verifier_code(code)
-    except DjangoValidationError as exc:
-        raise ValidationError(exc.messages) from exc
-    return profil, token
+    return _avec_profil_verrouille(
+        telephone,
+        lambda profil: profil.verifier_code(code),
+    )
 
 
 @transaction.atomic
@@ -55,14 +70,12 @@ def definir_mot_de_passe_activation(telephone, token, password, confirmation=Non
     return profil
 
 
-@transaction.atomic
 def activer_par_code(telephone, code, password):
-    profil = _profil_ou_erreur(telephone, verrou=True)
-    valider_mot_de_passe(password, user=profil.utilisateur)
-    try:
-        profil.activer(code, password)
-    except DjangoValidationError as exc:
-        raise ValidationError(exc.messages) from exc
+    def operation(profil):
+        valider_mot_de_passe(password, user=profil.utilisateur)
+        return profil.activer(code, password)
+
+    profil, _ = _avec_profil_verrouille(telephone, operation)
     return profil
 
 

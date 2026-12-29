@@ -5,6 +5,7 @@ from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient, APITestCase
 
 from apps.abonnements.models import Abonnement, PlanAbonnement
@@ -15,6 +16,7 @@ from apps.encaissements.models import Encaissement
 from apps.fournisseurs.models import Fournisseur
 
 from .models import DemandeDecaissement, TransactionFinanciere
+from .services import enregistrer_regularisation
 
 
 @override_settings(
@@ -482,3 +484,36 @@ class FluxFinanciersTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.client.refresh_from_db()
         self.assertEqual(self.client.solde_du, Decimal("1000.00"))
+
+    def test_cle_idempotence_d_une_autre_entreprise_refusee(self):
+        autre_client = Client.objects.create(
+            utilisateur=Utilisateur.objects.create_user(
+                telephone="730000088", password=None, role="client"
+            ),
+            fournisseur=self.autre_fournisseur_user.fournisseur_profile,
+            telephone="730000088",
+        )
+        client = Client.objects.create(
+            utilisateur=Utilisateur.objects.create_user(
+                telephone="730000087", password=None, role="client"
+            ),
+            fournisseur=self.fournisseur,
+            telephone="730000087",
+        )
+        donnees = {
+            "montant": Decimal("500.00"),
+            "sens": TransactionFinanciere.Sens.CREDIT,
+            "motif": "Correction",
+            "cle_idempotence": "cle-partagee",
+        }
+        premiere = enregistrer_regularisation(self.fournisseur, client, **donnees)
+        rejouee = enregistrer_regularisation(self.fournisseur, client, **donnees)
+        self.assertEqual(premiere.pk, rejouee.pk)
+        with self.assertRaises(ValidationError):
+            enregistrer_regularisation(
+                autre_client.fournisseur, autre_client, **donnees
+            )
+        with self.assertRaises(ValidationError):
+            enregistrer_regularisation(
+                self.fournisseur, client, **{**donnees, "montant": Decimal("700")}
+            )

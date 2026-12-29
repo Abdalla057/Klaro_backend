@@ -90,7 +90,7 @@ def _appliquer_mouvement_stock(
 ):
     """Écrit un mouvement de stock et met à jour le produit verrouillé.
 
-    Pour une entrée avec ``cout_unitaire``, le prix d'achat du produit est
+    Pour une entrée avec ``cout_unitaire`` (coût d'une unité de base), le prix d'achat du produit est
     recalculé en coût moyen pondéré (CUMP).
     """
     quantite_base = _quantite(quantite_base)
@@ -99,7 +99,7 @@ def _appliquer_mouvement_stock(
     if type_mouvement == MouvementStock.Type.ENTREE:
         nouveau_stock = produit.stock_actuel + quantite_base
         if cout_unitaire is not None and nouveau_stock > 0:
-            cout = _montant(cout_unitaire, "cout_unitaire", Decimal("0"))
+            cout = _decimal(cout_unitaire, "cout_unitaire", Decimal("0"))
             valeur_totale = (
                 produit.stock_actuel * produit.prix_achat
                 + quantite_base * cout
@@ -211,7 +211,10 @@ def creer_commande_achat(
             Decimal("0.001")
         )
         prix = _montant(
-            ligne.get("prix_achat_unitaire", produit.prix_achat),
+            ligne.get(
+                "prix_achat_unitaire",
+                produit.prix_achat * unite.facteur_conversion,
+            ),
             "prix_achat_unitaire",
             Decimal("0"),
         )
@@ -318,7 +321,10 @@ def receptionner_commande(
             motif=f"Réception {reception.reference}",
             reception=reception,
             auteur=auteur,
-            cout_unitaire=ligne.prix_achat_unitaire,
+            # Le prix saisi vaut pour l'unité achetée (ex. carton).
+            cout_unitaire=(
+                ligne.prix_achat_unitaire / ligne.unite.facteur_conversion
+            ),
         )
 
     reste = commande.lignes.filter(
@@ -896,7 +902,7 @@ def statistiques_fournisseur(fournisseur):
         LigneVente.objects.filter(vente__in=ventes).aggregate(
             marge=Sum(
                 ExpressionWrapper(
-                    F("sous_total") - F("prix_achat_unitaire") * F("quantite"),
+                    F("sous_total") - F("prix_achat_unitaire") * F("quantite_base"),
                     output_field=DecimalField(max_digits=18, decimal_places=2),
                 )
             )

@@ -639,3 +639,46 @@ class ActivationSecuriseeTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.agent.refresh_from_db()
         self.assertFalse(self.agent.compte_active)
+
+    def test_activation_directe_bloquee_apres_cinq_mauvais_codes(self):
+        creation = self._creer_client()
+        code = creation.data["code_activation"]
+        mauvais_code = "000000" if code != "000000" else "111111"
+
+        def activer(valeur, adresse):
+            return APIClient().post(
+                "/api/clients/activer/",
+                {
+                    "telephone": "740000002",
+                    "code": valeur,
+                    "password": "MotDePasse123",
+                },
+                format="json",
+                HTTP_X_FORWARDED_FOR=adresse,
+            )
+
+        for essai in range(5):
+            reponse = activer(mauvais_code, f"9.9.9.{essai}")
+            self.assertEqual(reponse.status_code, status.HTTP_400_BAD_REQUEST)
+        reponse = activer(code, "8.8.8.8")
+        self.assertEqual(reponse.status_code, status.HTTP_400_BAD_REQUEST)
+        client = Client.objects.get(telephone="740000002")
+        self.assertFalse(client.compte_active)
+
+    def test_connexion_limitee_par_numero_malgre_des_adresses_differentes(self):
+        def connexion(telephone, essai):
+            return APIClient().post(
+                "/api/comptes/login/",
+                {"telephone": telephone, "password": "Mauvais"},
+                format="json",
+                HTTP_X_FORWARDED_FOR=f"9.9.8.{essai}",
+            ).status_code
+
+        codes = [connexion("740 000 077", essai) for essai in range(20)]
+        self.assertEqual(set(codes), {status.HTTP_401_UNAUTHORIZED})
+        self.assertEqual(
+            connexion("740000077", 99), status.HTTP_429_TOO_MANY_REQUESTS
+        )
+        self.assertEqual(
+            connexion("740000078", 100), status.HTTP_401_UNAUTHORIZED
+        )

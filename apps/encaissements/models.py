@@ -56,9 +56,17 @@ class Encaissement(models.Model):
                 "L'agent doit appartenir au même fournisseur que le client."
             )
 
+    def _verrouiller_statut(self):
+        """Verrouille la ligne et relit son état : deux requêtes simultanées
+        ne peuvent plus traiter le même encaissement."""
+        actuel = type(self).objects.select_for_update().get(pk=self.pk)
+        self.statut = actuel.statut
+        self.montant = actuel.montant
+
     @transaction.atomic
     def confirmer(self, agent):
         """Confirme le paiement (scan QR ou clic bouton) et déduit le solde du client."""
+        self._verrouiller_statut()
         if self.statut != self.Statut.EN_ATTENTE:
             raise ValidationError("Cet encaissement a déjà été traité.")
         if agent.fournisseur_id != self.client.fournisseur_id:
@@ -68,10 +76,14 @@ class Encaissement(models.Model):
         self.date_confirmation = timezone.now()
         self.full_clean()
         self.save(update_fields=["agent", "statut", "date_confirmation"])
-        self.client.solde_du -= self.montant
-        self.client.save(update_fields=["solde_du"])
+        client = type(self.client).objects.select_for_update().get(pk=self.client_id)
+        client.solde_du -= self.montant
+        client.save(update_fields=["solde_du"])
+        self.client.solde_du = client.solde_du
 
+    @transaction.atomic
     def annuler(self):
+        self._verrouiller_statut()
         if self.statut != self.Statut.EN_ATTENTE:
             raise ValidationError("Seul un encaissement en attente peut être annulé.")
         self.statut = self.Statut.ANNULE

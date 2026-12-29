@@ -209,9 +209,12 @@ def creer_demande_decaissement(client, montant, commentaire="", cle_idempotence=
     if cle_idempotence:
         existante = DemandeDecaissement.objects.filter(
             cle_idempotence=cle_idempotence,
-            client=client,
         ).first()
         if existante is not None:
+            if existante.client_id != client.pk:
+                raise ValidationError(
+                    {"cle_idempotence": "Cette clé a déjà été utilisée."}
+                )
             return existante
 
     disponible = solde_disponible_client(client)
@@ -437,6 +440,16 @@ def enregistrer_regularisation(
             cle_idempotence=cle_idempotence
         ).first()
         if existante is not None:
+            if (
+                existante.client_id != client.pk
+                or existante.type_transaction
+                != TransactionFinanciere.Type.REGULARISATION
+                or existante.sens != sens
+                or existante.montant != montant
+            ):
+                raise ValidationError(
+                    {"cle_idempotence": "Cette clé a déjà été utilisée."}
+                )
             return existante
     mouvement = _creer_transaction(
         fournisseur=fournisseur,

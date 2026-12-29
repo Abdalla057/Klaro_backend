@@ -82,16 +82,6 @@ class ProfilActivableParTelephone(models.Model):
         )
         return code
 
-    def code_est_valide(self, code):
-        return bool(
-            not self.compte_active
-            and self.code_activation_hash
-            and self.code_expiration is not None
-            and timezone.now() <= self.code_expiration
-            and self.code_tentatives < MAX_TENTATIVES_CODE
-            and check_password(str(code), self.code_activation_hash)
-        )
-
     def _invalider_code(self):
         self.code_activation_hash = ""
         self.code_expiration = None
@@ -99,7 +89,8 @@ class ProfilActivableParTelephone(models.Model):
         self.jeton_activation_hash = ""
         self.jeton_activation_expiration = None
 
-    def verifier_code(self, code):
+    def _controler_code(self, code):
+        """Contrôle le code et enregistre chaque échec."""
         if self.compte_active:
             raise ValidationError("Ce compte est déjà activé.")
         if not self.code_activation_hash or self.code_expiration is None:
@@ -133,6 +124,8 @@ class ProfilActivableParTelephone(models.Model):
             self.save(update_fields=champs)
             raise ValidationError(message)
 
+    def verifier_code(self, code):
+        self._controler_code(code)
         token = secrets.token_urlsafe(32)
         self.code_tentatives = 0
         self.jeton_activation_hash = make_password(token)
@@ -183,7 +176,6 @@ class ProfilActivableParTelephone(models.Model):
         return self
 
     def activer(self, code, password):
-        if not self.code_est_valide(code):
-            raise ValidationError("Code invalide ou expiré.")
+        self._controler_code(code)
         self._finaliser_activation(password)
         return self
