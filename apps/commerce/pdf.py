@@ -3,7 +3,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, A5, A6, landscape, portrait
+from reportlab.lib.pagesizes import A4, A5, A6, portrait
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -129,16 +129,10 @@ def _items_columns_mm(content_width_mm, paper, lignes, devise, font_size):
     return [qty_width, name_width, price_width, line_total_width]
 
 
-def _page_size_for(paper_format="A4", orientation="PORTRAIT"):
-    paper = str(paper_format or "A4").upper()
-    # Une facture A5 est toujours en portrait : 148 mm de large x 210 mm de haut.
-    normalized = "PORTRAIT" if paper == "A5" else str(orientation or "PORTRAIT").upper()
-    base = A4
-    if paper == "A5":
-        base = A5
-    elif paper == "A6":
-        base = A6
-    return landscape(base) if normalized == "LANDSCAPE" else portrait(base)
+def _page_size_for(paper_format="A4"):
+    """Dimensions de la feuille, toujours en portrait."""
+    formats = {"A5": A5, "A6": A6}
+    return portrait(formats.get(str(paper_format or "A4").upper(), A4))
 
 
 def _draw_page_chrome(canvas, doc, *, document_number, footer_text, title):
@@ -439,8 +433,10 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
     """Construit le PDF documentaire (A4/A5/A6) d'une facture et retourne ses octets.
 
     - A4: modèle KLARO portrait 210x297 (header/footer sur largeur, lignes verticales).
-    - A5: toujours portrait 148x210, quelle que soit l'orientation demandée.
-    - A6: portrait ou paysage selon l'orientation demandée.
+    - A5: formulaire pleine page 148x210.
+    - A6: version compacte 105x148.
+    ``orientation`` est accepté pour compatibilité mais ignoré : une facture
+    est toujours en portrait.
     Les marges sont alignées avec le rendu HTML pour éviter les coupes.
     """
     vente = facture.vente
@@ -449,10 +445,7 @@ def generer_pdf_facture(facture, orientation="PORTRAIT", margin_mm=4, paper_form
     paper = str(paper_format or (getattr(settings, "paper_format", None) or "A4")).upper()
     if paper not in {"A4", "A5", "A6"}:
         paper = "A4"
-    normalized = str(orientation or "PORTRAIT").upper()
-    if normalized not in {"PORTRAIT", "LANDSCAPE"}:
-        normalized = "PORTRAIT"
-    pagesize = _page_size_for(paper, normalized)
+    pagesize = _page_size_for(paper)
     margin = _safe_margin_mm(margin_mm, paper) * mm
     if paper == "A5":
         return _FactureA5(facture, settings, margin).generer()

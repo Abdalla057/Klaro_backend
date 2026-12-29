@@ -364,22 +364,22 @@ class PrintJobServiceTests(TestCase):
         self.assertIsNotNone(match, "MediaBox introuvable")
         return tuple(float(v) for v in match.groups())
 
-    def test_pdf_a4_portrait_and_landscape_real_dimensions(self):
+    def test_pdf_a4_always_portrait(self):
         portrait = generer_pdf_facture(self.facture, orientation="PORTRAIT", paper_format="A4")
         landscape_pdf = generer_pdf_facture(self.facture, orientation="LANDSCAPE", paper_format="A4")
         self.assertAlmostEqual(self._media_box(portrait)[0], 595.28, places=1)
         self.assertAlmostEqual(self._media_box(portrait)[1], 841.89, places=1)
-        self.assertAlmostEqual(self._media_box(landscape_pdf)[0], 841.89, places=1)
-        self.assertAlmostEqual(self._media_box(landscape_pdf)[1], 595.28, places=1)
+        self.assertAlmostEqual(self._media_box(landscape_pdf)[0], 595.28, places=1)
+        self.assertAlmostEqual(self._media_box(landscape_pdf)[1], 841.89, places=1)
         self.assertNotRegex(portrait + landscape_pdf, rb"/Rotate\s+(90|180|270)")
 
-    def test_pdf_a5_always_portrait_and_a6_real_dimensions(self):
+    def test_pdf_a5_and_a6_always_portrait(self):
         cases = {
             ("A5", "PORTRAIT"): (419.53, 595.28),
-            # L'A5 reste en portrait même si le paysage est demandé.
+            # Le portrait est conservé même si le paysage est demandé.
             ("A5", "LANDSCAPE"): (419.53, 595.28),
             ("A6", "PORTRAIT"): (297.64, 419.53),
-            ("A6", "LANDSCAPE"): (419.53, 297.64),
+            ("A6", "LANDSCAPE"): (297.64, 419.53),
         }
         for (paper, orientation), expected in cases.items():
             pdf = generer_pdf_facture(self.facture, orientation=orientation, paper_format=paper)

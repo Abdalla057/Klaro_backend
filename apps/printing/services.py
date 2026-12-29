@@ -245,8 +245,8 @@ def serialize_invoice_for_print(facture: Facture, settings_obj: PrintingSettings
         "rendering": {
             "paper_format": settings_obj.paper_format,
             "paper_width_mm": _paper_width_for_format(settings_obj.paper_format),
-            # Portrait par défaut; paysage si demandé (A4/A5/A6).
-            "orientation": settings_obj.orientation or PrintingSettings.Orientation.PORTRAIT,
+            # Une facture est toujours en portrait, même si un ancien réglage dit « Paysage ».
+            "orientation": PrintingSettings.Orientation.PORTRAIT,
             "margin_mm": settings_obj.margin_mm,
             "font_size": settings_obj.font_size,
             "line_spacing": float(settings_obj.line_spacing),
