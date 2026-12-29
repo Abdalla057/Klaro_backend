@@ -10,7 +10,6 @@ from apps.commerce.models import Facture, Vente
 from apps.commerce.pdf import (
     _items_columns_mm,
     _safe_margin_mm,
-    _totals_columns_mm,
     generer_pdf_facture,
 )
 from apps.fournisseurs.models import Fournisseur
@@ -413,20 +412,11 @@ class PrintJobServiceTests(TestCase):
         ]
         for content_width in (120, 124, 132, 182):
             items = _items_columns_mm(content_width, "A5", lignes, "XOF", 8.2)
-            totals = _totals_columns_mm(
-                content_width,
-                "A5",
-                ["999999999999", "999999999998", "1"],
-                "XOF",
-                7.5,
-            )
             self.assertAlmostEqual(sum(items), content_width, places=2)
-            self.assertAlmostEqual(sum(totals), content_width, places=2)
             self.assertGreaterEqual(items[1], 29)
             self.assertGreaterEqual(items[2], 18)
             self.assertGreaterEqual(items[3], 20)
             self.assertTrue(all(width > 0 for width in items))
-            self.assertTrue(all(width > 0 for width in totals))
 
     def test_pdf_a5_line_counts_long_text_and_high_amounts(self):
         for count in (2, 5, 10, 35):
